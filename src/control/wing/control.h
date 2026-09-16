@@ -22,6 +22,7 @@ typedef enum {
   WING_MODE_ACRO,
   WING_MODE_LEVEL,
   WING_MODE_NAV,
+  WING_MODE_SPORT,
 } wing_mode_t;
 
 enum : uint8_t {

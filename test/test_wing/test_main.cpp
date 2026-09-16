@@ -25,6 +25,9 @@
 extern const profile_t default_profile;
 extern void run_wing_safety_tests();
 extern void run_wing_navigation_tests();
+extern void test_sport_passes_sticks_and_damps_rotation();
+extern void test_sport_hold_releases_on_input_and_disarm();
+extern void test_sport_reentry_discards_manual_gyro_gap();
 // Most tests check mixing, trim and launch with surfaces that follow the sticks
 // one to one: no Manual expo and full elevon weights.
 void wing_test_linear_surfaces() {
@@ -1209,6 +1212,9 @@ int main() {
   RUN_TEST(test_wind_gives_airspeed_after_half_loop);
   run_wing_safety_tests();
   run_wing_navigation_tests();
+  RUN_TEST(test_sport_passes_sticks_and_damps_rotation);
+  RUN_TEST(test_sport_hold_releases_on_input_and_disarm);
+  RUN_TEST(test_sport_reentry_discards_manual_gyro_gap);
   const int result = UNITY_END();
   unlink("flash.bin");
   chdir(original_dir);

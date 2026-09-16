@@ -52,6 +52,7 @@
 //        osd: store 48 elements (was 32); add the gps coordinates element, the horizon's
 //            pitch steps options and the volts battery gauge options.
 //        rate: add a fourth rate slot on wings, the Manual mode expo.
+//        wing: add Sport mode.
 // 0.2.7 (20e42bd6): profile: bump version for watts osd element.
 // 0.2.6 (0101bd67): profile: bump version for throttle curve.
 // 0.2.5 (c9dec9f1): add osd profiles.
@@ -654,6 +655,7 @@ typedef struct {
   uint8_t airspeed_sensor;   // airspeed_sensor_t, probed at boot
   uint8_t airspeed_use;      // the sensor's airspeed replaces the estimates in state.airspeed; unset, it is displayed and logged only
   float airspeed_scale;      // multiplies the sensor's pressure; learned in flight from GPS velocity less the wind and saved on disarm
+  uint8_t sport_hold;
 } profile_wing_t;
 
 #define WING_MEMBERS                            \
@@ -663,6 +665,7 @@ typedef struct {
   MEMBER(airspeed_sensor, uint8_t)              \
   MEMBER(airspeed_use, uint8_t)                 \
   MEMBER(airspeed_scale, float)                 \
+  MEMBER(sport_hold, uint8_t)                   \
   END_STRUCT()
 
 #define BLACKBOX_MEMBERS           \

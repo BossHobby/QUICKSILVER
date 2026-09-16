@@ -146,6 +146,9 @@ static wing_mode_t wing_active_mode() {
   if (rx_aux_on(AUX_ACROMODE)) {
     return WING_MODE_ACRO;
   }
+  if (rx_aux_on(AUX_SPORTMODE)) {
+    return WING_MODE_SPORT;
+  }
   return WING_MODE_MANUAL;
 }
 
@@ -177,6 +180,7 @@ static vec3_t wing_turn_rates() {
 }
 
 static void wing_calc_stabilized(wing_mode_t mode, bool launch_stabilized) {
+  const bool sport = mode == WING_MODE_SPORT && !launch_stabilized;
   if (launch_stabilized) {
     // The launch angle is independent of the pilot's level-mode limit.
     state.angle_error = input_angle_vector(0.0f, wing_launch_target_pitch());
@@ -193,6 +197,10 @@ static void wing_calc_stabilized(wing_mode_t mode, bool launch_stabilized) {
     const float roll = steer ? state.rx_filtered.roll * profile.rate.level_max_angle * DEGTORAD : wing_nav_command.roll;
     state.angle_error = input_angle_vector(roll, wing_nav_command.pitch);
     state.setpoint = (vec3_t){{angle_pid(0), angle_pid(1), steer ? input_rates_calc().yaw : 0.0f}} + wing_turn_rates();
+  } else if (sport) {
+    // Sport damps measured rotation; pilot deflection goes straight to surfaces.
+    angle_pid_reset();
+    state.setpoint = {};
   } else {
     angle_pid_reset();
     state.setpoint = input_rates_calc();
@@ -201,11 +209,17 @@ static void wing_calc_stabilized(wing_mode_t mode, bool launch_stabilized) {
   state.error.roll = state.setpoint.roll - state.gyro.roll;
   state.error.pitch = state.setpoint.pitch - state.gyro.pitch;
   state.error.yaw = state.setpoint.yaw - state.gyro.yaw;
-  pid_calc();
+  pid_calc(sport);
+  vec3_t surfaces = state.pidoutput;
+  if (sport) {
+    surfaces.roll += state.rx_filtered.roll;
+    surfaces.pitch += state.rx_filtered.pitch;
+    surfaces.yaw += state.rx_filtered.yaw;
+  }
   state.mixer_source[OUTPUT_SOURCE_THROTTLE] = state.throttle;
-  state.mixer_source[OUTPUT_SOURCE_ROLL] = constrain(state.pidoutput.roll, -1.0f, 1.0f);
-  state.mixer_source[OUTPUT_SOURCE_PITCH] = constrain(state.pidoutput.pitch, -1.0f, 1.0f);
-  state.mixer_source[OUTPUT_SOURCE_YAW] = constrain(state.pidoutput.yaw, -1.0f, 1.0f);
+  state.mixer_source[OUTPUT_SOURCE_ROLL] = constrain(surfaces.roll, -1.0f, 1.0f);
+  state.mixer_source[OUTPUT_SOURCE_PITCH] = constrain(surfaces.pitch, -1.0f, 1.0f);
+  state.mixer_source[OUTPUT_SOURCE_YAW] = constrain(surfaces.yaw, -1.0f, 1.0f);
 }
 
 static void wing_update_throttle() {
@@ -311,10 +325,12 @@ HOT_CODE void control() {
   wing_airspeed_update();
   const bool launch_stabilized = wing_launch_in_progress();
   if (wing_mode == WING_MODE_MANUAL && !launch_stabilized) {
-    pid_reset_i();
+    // Manual requests no body rate and skips pid_calc(); seed its history
+    // so re-entering a stabilized mode sees no stale setpoint or gyro step.
     angle_pid_reset();
     state.setpoint = {};
-    state.error = {};
+    state.error = state.gyro * -1.0f;
+    pid_reset();
     state.pid_p_term = {};
     state.pid_d_term = {};
     state.pidoutput = {};

@@ -601,6 +601,7 @@ const profile_t default_profile = {
             AUTOLAUNCH, // AUX_AUTOLAUNCH
             LOITER,     // AUX_LOITER
             CRUISE,     // AUX_CRUISE
+            SPORTMODE,  // AUX_SPORTMODE
 #endif
 #ifndef VEHICLE_ROVER
             {RX_CHANNEL_OFF, 0, 0}, // AUX_MISSION
@@ -732,6 +733,7 @@ const profile_t default_profile = {
         .airspeed_sensor = AIRSPEED_SENSOR_NONE,
         .airspeed_use = 0,
         .airspeed_scale = 1.0f,
+        .sport_hold = 1,
     },
     .navigation = {
         .rth_altitude = 10.0f,   // 10m above current position
