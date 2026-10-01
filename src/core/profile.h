@@ -20,6 +20,8 @@
 //        pid: add per-axis wing rate feedforward to each PID profile.
 //        pinio: replace FPV GPIO switching with four AUX outputs and separate VTX pit mode.
 //        wing: add Level banked turns.
+//        navigation: encode for wings; add wing cruise throttle, bank and loiter settings.
+//        wing: add loiter switch, RTH and failsafe RTH.
 // 0.2.7 (20e42bd6): profile: bump version for watts osd element.
 // 0.2.6 (0101bd67): profile: bump version for throttle curve.
 // 0.2.5 (c9dec9f1): add osd profiles.
@@ -662,6 +664,11 @@ typedef struct {
   STR_MEMBER(name_osd)             \
   END_STRUCT()
 
+typedef enum {
+  NAV_LOITER_RIGHT, // clockwise seen from above
+  NAV_LOITER_LEFT,
+} nav_loiter_direction_t;
+
 typedef struct {
   // RTH parameters
   float rth_altitude;        // Altitude offset from current position
@@ -670,6 +677,11 @@ typedef struct {
   float rth_throttle_min;
   float rth_throttle_hover;
   float rth_throttle_max;
+  // Wing navigation parameters
+  float cruise_throttle;    // 0..1 in level flight while navigating
+  float max_bank_angle;     // degrees
+  float loiter_radius;      // meters
+  uint8_t loiter_direction; // nav_loiter_direction_t
 } profile_navigation_t;
 
 #define NAVIGATION_MEMBERS            \
@@ -680,6 +692,10 @@ typedef struct {
   MEMBER(rth_throttle_min, float)     \
   MEMBER(rth_throttle_hover, float)   \
   MEMBER(rth_throttle_max, float)     \
+  MEMBER(cruise_throttle, float)      \
+  MEMBER(max_bank_angle, float)       \
+  MEMBER(loiter_radius, float)        \
+  MEMBER(loiter_direction, uint8_t)   \
   END_STRUCT()
 
 enum {
@@ -761,6 +777,7 @@ typedef struct {
   MEMBER(blackbox, profile_blackbox_t)                                                      \
   MEMBER(vtx, profile_vtx_t)                                                                \
   MEMBER(wing, profile_wing_t)                                                              \
+  MEMBER(navigation, profile_navigation_t)                                                  \
   END_STRUCT()
 #else
 #define PROFILE_MEMBERS                                                                     \

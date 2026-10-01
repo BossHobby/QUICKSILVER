@@ -531,6 +531,7 @@ const profile_t default_profile = {
 #ifdef VEHICLE_WING
             AUTOTRIM,   // AUX_AUTOTRIM
             AUTOLAUNCH, // AUX_AUTOLAUNCH
+            LOITER,     // AUX_LOITER
 #endif
             {RX_CHANNEL_OFF, 0, 0}, // AUX_PINIO_1
             {RX_CHANNEL_OFF, 0, 0}, // AUX_PINIO_2
@@ -694,6 +695,10 @@ const profile_t default_profile = {
         .rth_throttle_min = 0.1f,
         .rth_throttle_hover = 0.5f,
         .rth_throttle_max = 0.75f,
+        .cruise_throttle = 0.45f,
+        .max_bank_angle = 35.0f,
+        .loiter_radius = 100.0f,
+        .loiter_direction = NAV_LOITER_RIGHT,
     },
 };
 
