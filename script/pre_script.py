@@ -2,6 +2,7 @@
 
 import os
 import threading
+from importlib.metadata import PackageNotFoundError, version
 
 import certifi
 import urllib3
@@ -9,10 +10,15 @@ import urllib3
 Import("env")
 
 try:
-    from dulwich import porcelain
-except ImportError:
-    env.Execute("$PYTHONEXE -m pip install dulwich")
-    from dulwich import porcelain
+    # Dulwich 1.2.2 fixes hex SHA lookups in Git multi-pack indexes.
+    dulwich_version = tuple(int(part) for part in version("dulwich").split(".")[:3])
+    if dulwich_version < (1, 2, 2):
+        raise ImportError("Dulwich 1.2.2 or newer is required")
+except (PackageNotFoundError, ImportError):
+    if env.Execute('$PYTHONEXE -m pip install "dulwich>=1.2.2"') != 0:
+        raise RuntimeError("Failed to install Dulwich 1.2.2 or newer")
+
+from dulwich import porcelain
 
 system_flags = [s for s in env.GetProjectOption("system_flags", "").splitlines() if s]
 
