@@ -359,16 +359,25 @@ static void test_gliding_retains_airborne_state_and_motor_cutoff() {
   TEST_ASSERT_FALSE(flags.in_air);
   TEST_ASSERT_TRUE(flags.on_ground);
 }
+// The switch is turned on while armed.
 static void start_autotrim() {
-  flags.in_air = 1;
+  state.aux_active &= ~(1U << AUX_AUTOTRIM);
+  control();
   state.aux_active |= (1U << AUX_AUTOTRIM);
   control();
   TEST_ASSERT_EQUAL(WING_AUTOTRIM_ACTIVE, state.wing_autotrim_state);
 }
 
+// In Manual the capture applies once the held sticks center.
 static void finish_autotrim() {
   time_test_advance_us(2000000);
   control();
+  if (state.wing_autotrim_state == WING_AUTOTRIM_CENTER_STICKS) {
+    state.rx_filtered.roll = 0.0f;
+    state.rx_filtered.pitch = 0.0f;
+    state.rx_filtered.yaw = 0.0f;
+    control();
+  }
   TEST_ASSERT_EQUAL(WING_AUTOTRIM_SAVE_PENDING, state.wing_autotrim_state);
 }
 
@@ -396,16 +405,22 @@ static void test_autotrim_requires_switch_and_averages_applied_surfaces_once() {
   TEST_ASSERT_EQUAL_INT(100, profile.outputs[1].trim);
   time_test_advance_us(1000);
   control();
+  // The held sticks are the trim; applying it under them would double it.
+  TEST_ASSERT_EQUAL(WING_AUTOTRIM_CENTER_STICKS, state.wing_autotrim_state);
+  TEST_ASSERT_EQUAL_INT(100, profile.outputs[1].trim);
+  TEST_ASSERT_FLOAT_WITHIN(0.0001f, -0.4f, pwm_values[1]);
+  time_test_advance_us(3000000);
+  control();
+  TEST_ASSERT_EQUAL(WING_AUTOTRIM_CENTER_STICKS, state.wing_autotrim_state);
+  TEST_ASSERT_FLOAT_WITHIN(0.0001f, -0.4f, pwm_values[1]);
+  state.rx_filtered = {};
+  control();
   TEST_ASSERT_EQUAL(WING_AUTOTRIM_SAVE_PENDING, state.wing_autotrim_state);
   TEST_ASSERT_EQUAL_INT(-333, profile.outputs[1].trim);
   TEST_ASSERT_EQUAL_INT(-167, profile.outputs[2].trim);
   TEST_ASSERT_EQUAL_INT(-80, profile.outputs[3].trim);
   TEST_ASSERT_EQUAL_INT(0, profile.outputs[0].trim);
-  TEST_ASSERT_FLOAT_WITHIN(0.0001f, -0.4f, pwm_values[1]);
-  state.rx_filtered = {};
-  time_test_advance_us(3000000);
   control();
-  TEST_ASSERT_EQUAL_INT(-333, profile.outputs[1].trim);
   TEST_ASSERT_FLOAT_WITHIN(0.0001f, -0.333f, pwm_values[1]);
   state.aux_active &= ~(1U << AUX_AUTOTRIM);
   control();
@@ -456,10 +471,13 @@ static void test_autotrim_cancel_during_capture_and_on_early_disarm() {
   time_test_advance_us(3000000);
   control();
   TEST_ASSERT_EQUAL(WING_AUTOTRIM_IDLE, state.wing_autotrim_state);
-  // The switch is still on: the next arm captures again.
+  // The switch is still on, but the next arm waits for it to be cycled.
   state.aux_active |= 1U << AUX_ARMING;
   control();
-  TEST_ASSERT_EQUAL(WING_AUTOTRIM_ACTIVE, state.wing_autotrim_state);
+  time_test_advance_us(3000000);
+  control();
+  TEST_ASSERT_EQUAL(WING_AUTOTRIM_IDLE, state.wing_autotrim_state);
+  start_autotrim();
 }
 
 static void test_autotrim_saves_on_disarm_with_switch_on() {
@@ -492,19 +510,29 @@ static void test_autotrim_saves_on_disarm_with_switch_on() {
   TEST_ASSERT_EQUAL_INT(123, profile.outputs[1].trim);
 }
 
-static void test_autotrim_failsafe_reverts_and_requires_switch_cycle() {
+static void test_autotrim_failsafe_keeps_captured_trim() {
   arm();
   state.rx_filtered.roll = 0.2f;
   start_autotrim();
   finish_autotrim();
   flags.failsafe_signal_lost = 1;
   control();
+  TEST_ASSERT_TRUE(flags.failsafe);
+  TEST_ASSERT_EQUAL(WING_AUTOTRIM_SAVE_PENDING, state.wing_autotrim_state);
+  TEST_ASSERT_EQUAL_INT(200, profile.outputs[1].trim);
+}
+
+static void test_autotrim_failsafe_cancels_capture() {
+  arm();
+  state.rx_filtered.roll = 0.2f;
+  start_autotrim();
+  flags.failsafe_signal_lost = 1;
+  control();
   TEST_ASSERT_EQUAL(WING_AUTOTRIM_IDLE, state.wing_autotrim_state);
-  TEST_ASSERT_EQUAL_INT(0, profile.outputs[1].trim);
-  flags.failsafe_signal_lost = 0;
   time_test_advance_us(3000000);
   control();
   TEST_ASSERT_EQUAL(WING_AUTOTRIM_IDLE, state.wing_autotrim_state);
+  TEST_ASSERT_EQUAL_INT(0, profile.outputs[1].trim);
 }
 
 static void test_autotrim_switch_off_on_disarm_cancels_without_saving() {
@@ -540,15 +568,9 @@ static void test_autotrim_waits_for_steady_flight() {
   arm();
   state.rx_filtered.roll = 0.2f;
   state.aux_active |= (1U << AUX_AUTOTRIM);
-  control();
-  TEST_ASSERT_EQUAL(WING_AUTOTRIM_ACTIVE, state.wing_autotrim_state);
-  time_test_advance_us(3000000);
-  control(); // Armed on the ground: no capture.
-  TEST_ASSERT_EQUAL(WING_AUTOTRIM_ACTIVE, state.wing_autotrim_state);
-
-  flags.in_air = 1;
   state.gyro.pitch = 1.0f;
   control();
+  TEST_ASSERT_EQUAL(WING_AUTOTRIM_ACTIVE, state.wing_autotrim_state);
   time_test_advance_us(3000000);
   control(); // Rotating: no capture.
   TEST_ASSERT_EQUAL(WING_AUTOTRIM_ACTIVE, state.wing_autotrim_state);
@@ -560,7 +582,97 @@ static void test_autotrim_waits_for_steady_flight() {
   TEST_ASSERT_EQUAL(WING_AUTOTRIM_ACTIVE, state.wing_autotrim_state);
   time_test_advance_us(1000);
   control();
+  TEST_ASSERT_EQUAL(WING_AUTOTRIM_CENTER_STICKS, state.wing_autotrim_state);
+  state.rx_filtered.roll = 0.0f;
+  control();
   TEST_ASSERT_EQUAL(WING_AUTOTRIM_SAVE_PENDING, state.wing_autotrim_state);
+  TEST_ASSERT_EQUAL_INT(200, profile.outputs[1].trim);
+}
+
+static void test_autotrim_leaves_channel_mixes_out_of_trim() {
+  arm();
+  // Flaperon with flaps up at -30%, cancelled by the existing trim.
+  profile.mixer[6] = {.output_index = 1, .source = OUTPUT_SOURCE_RX_CHANNEL, .source_index = 5, .weight = 30};
+  state.rx_channels[5] = 0;
+  profile.outputs[1].trim = 300;
+  state.rx_filtered.roll = 0.2f;
+  start_autotrim();
+  const float held = pwm_values[1];
+  TEST_ASSERT_FLOAT_WITHIN(0.0001f, 0.2f, held);
+  finish_autotrim();
+  TEST_ASSERT_EQUAL_INT(500, profile.outputs[1].trim);
+
+  // With the sticks released the flaps still need their offset.
+  state.rx_filtered = {};
+  control();
+  TEST_ASSERT_FLOAT_WITHIN(0.0001f, held, pwm_values[1]);
+}
+
+static void test_autotrim_ignores_turns_and_stabilized_stick_input() {
+  arm();
+  state.aux_active |= 1U << AUX_ACROMODE;
+  start_autotrim();
+
+  state.gyro.yaw = 25.0f * DEGTORAD;
+  control();
+  time_test_advance_us(3000000);
+  control(); // Turning: no capture.
+  TEST_ASSERT_EQUAL(WING_AUTOTRIM_ACTIVE, state.wing_autotrim_state);
+
+  state.gyro.yaw = 0.0f;
+  state.rx_filtered.roll = 0.2f;
+  control();
+  time_test_advance_us(3000000);
+  control(); // Acro stick input: no capture.
+  TEST_ASSERT_EQUAL(WING_AUTOTRIM_ACTIVE, state.wing_autotrim_state);
+
+  state.rx_filtered.roll = 0.0f;
+  control();
+  finish_autotrim();
+}
+
+static void test_autotrim_switch_on_at_arming_must_be_cycled() {
+  state.aux_active = 1U << AUX_PREARM;
+  control(); // Disarmed with the switch off, as at boot.
+  state.aux_active = (1U << AUX_ARMING) | (1U << AUX_PREARM) | (1U << AUX_AUTOTRIM);
+  control();
+  TEST_ASSERT_TRUE(flags.arm_state);
+  state.rx_filtered.throttle = 0.5f;
+  state.rx_filtered.roll = 0.2f; // Climbing out holding a correction.
+  control();
+  time_test_advance_us(3000000);
+  control();
+  TEST_ASSERT_EQUAL(WING_AUTOTRIM_IDLE, state.wing_autotrim_state);
+  TEST_ASSERT_EQUAL_INT(0, profile.outputs[1].trim);
+
+  start_autotrim();
+  finish_autotrim();
+  TEST_ASSERT_EQUAL_INT(200, profile.outputs[1].trim);
+}
+
+static void test_autotrim_reports_missing_surfaces() {
+  arm();
+  for (unsigned i = 0; i < MIXER_RULE_MAX; i++) {
+    if (profile.mixer[i].source != OUTPUT_SOURCE_THROTTLE)
+      profile.mixer[i] = {};
+  }
+  state.aux_active |= 1U << AUX_AUTOTRIM;
+  control();
+  TEST_ASSERT_EQUAL(WING_AUTOTRIM_NO_SURFACE, state.wing_autotrim_state);
+}
+
+static void test_autotrim_captures_slow_nose_high_flight() {
+  arm();
+  state.rx_filtered.roll = 0.2f;
+  state.aux_active |= 1U << AUX_AUTOTRIM;
+  control();
+  TEST_ASSERT_EQUAL(WING_AUTOTRIM_ACTIVE, state.wing_autotrim_state);
+
+  // Hanging nose-high into a headwind: far from the accelerometer's level,
+  // which may itself be miscalibrated.
+  state.attitude.pitch = -25.0f * DEGTORAD;
+  state.attitude.roll = 12.0f * DEGTORAD;
+  finish_autotrim();
   TEST_ASSERT_EQUAL_INT(200, profile.outputs[1].trim);
 }
 
@@ -606,10 +718,16 @@ int main() {
   RUN_TEST(test_autotrim_captures_integral_correction_before_reset);
   RUN_TEST(test_autotrim_cancel_during_capture_and_on_early_disarm);
   RUN_TEST(test_autotrim_saves_on_disarm_with_switch_on);
-  RUN_TEST(test_autotrim_failsafe_reverts_and_requires_switch_cycle);
+  RUN_TEST(test_autotrim_failsafe_keeps_captured_trim);
+  RUN_TEST(test_autotrim_failsafe_cancels_capture);
   RUN_TEST(test_autotrim_switch_off_on_disarm_cancels_without_saving);
   RUN_TEST(test_autotrim_bounds_centers_and_excludes_throttle_mixes);
   RUN_TEST(test_autotrim_waits_for_steady_flight);
+  RUN_TEST(test_autotrim_leaves_channel_mixes_out_of_trim);
+  RUN_TEST(test_autotrim_ignores_turns_and_stabilized_stick_input);
+  RUN_TEST(test_autotrim_switch_on_at_arming_must_be_cycled);
+  RUN_TEST(test_autotrim_reports_missing_surfaces);
+  RUN_TEST(test_autotrim_captures_slow_nose_high_flight);
   RUN_TEST(test_failsafe_stops_surfaces_at_trimmed_center);
   run_wing_safety_tests();
   run_wing_navigation_tests();
