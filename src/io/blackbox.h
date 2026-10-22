@@ -10,6 +10,7 @@
 //        replace the four-motor field with per-output values.
 //        cpu_load is a percentage 0-100 (was microseconds).
 //        add state field with flags, aux switches, failsafe phase, RTH and wing states.
+//        add the UTC start datetime to each directory entry.
 // 0.1.0: initial versioned blackbox format.
 #define BLACKBOX_VERSION MAKE_SEMVER(0, 2, 0)
 
