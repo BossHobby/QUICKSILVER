@@ -26,7 +26,6 @@ extern void test_pid_feedforward_ignores_overrides(void);
 extern void test_pid_level_tilt_on_ground_does_not_wind_up_iterm(void);
 #endif
 extern void test_pid_iterm_decay_clamps_large_looptime(void);
-extern void test_pid_voltage_compensation(void);
 extern void test_pid_complete_loop(void);
 extern void test_angle_pid_uses_legacy_dterm_timefactor(void);
 extern void test_angle_pid_rth_damps_rotation_without_target_kick(void);
@@ -62,7 +61,6 @@ int main() {
   RUN_TEST(test_pid_level_tilt_on_ground_does_not_wind_up_iterm);
 #endif
   RUN_TEST(test_pid_iterm_decay_clamps_large_looptime);
-  RUN_TEST(test_pid_voltage_compensation);
   RUN_TEST(test_pid_complete_loop);
   RUN_TEST(test_angle_pid_uses_legacy_dterm_timefactor);
   RUN_TEST(test_angle_pid_rth_damps_rotation_without_target_kick);

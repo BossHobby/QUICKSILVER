@@ -327,6 +327,26 @@ void test_vbat_detects_cell_count_across_charge() {
   }
 }
 
+void test_vbat_detects_liion_cell_count_at_lower_charge() {
+  const vbat_test_saved_t saved;
+  const struct {
+    float volts;
+    uint8_t cells;
+  } packs[] = {
+      {8.6f, 3},   // depleted 3S, 2 cells as LiPo
+      {12.6f, 3},  // full 3S
+      {12.9f, 4},  // depleted 4S, 3 cells as LiPo
+      {16.8f, 4},  // full 4S
+      {21.6f, 6},  // 6S at nominal, 5 cells as LiPo
+      {25.2f, 6},  // full 6S
+  };
+  for (const auto &pack : packs) {
+    profile.voltage.chemistry = BATTERY_CHEMISTRY_LIION;
+    vbat_test_start(false, pack.volts, 0);
+    TEST_ASSERT_EQUAL_UINT8(pack.cells, state.lipo_cell_count);
+  }
+}
+
 void test_vbat_redetects_cells_when_battery_connects() {
   const vbat_test_saved_t saved;
   // Booted on USB power without a battery.

@@ -20,8 +20,6 @@ static constexpr float DISPLAY_FILTER_HZ = 2.0f;
 static constexpr float SAG_FILTER_HZ = 5.0f;
 static constexpr uint32_t ADC_STARTUP_TIMEOUT_US = 100000;
 
-// Above a fully charged HV cell, so a full pack never counts an extra cell.
-static constexpr float CELL_MAX_VOLTAGE = 4.4f;
 static constexpr uint8_t CELL_COUNT_MAX = 8;
 
 // Sag model: V = V_open - R * load. Load is the measured current in amps with a
@@ -61,7 +59,7 @@ static void vbat_reset_sag_estimate() {
 }
 
 static uint8_t vbat_detect_cell_count(float voltage) {
-  return std::min<uint8_t>(voltage / CELL_MAX_VOLTAGE + 1, CELL_COUNT_MAX);
+  return std::min<uint8_t>(voltage / vbat_cell().detect_max + 1, CELL_COUNT_MAX);
 }
 
 static void vbat_update_cell_count() {

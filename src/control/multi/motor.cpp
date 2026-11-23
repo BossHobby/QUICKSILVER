@@ -8,6 +8,7 @@
 #include "core/project.h"
 #include "driver/motor.h"
 #include "io/usb_configurator.h"
+#include "io/vbat.h"
 #include "util/util.h"
 
 // options for mix throttle lowering if enabled
@@ -46,6 +47,21 @@ static bool motor_slot_is_mixed(uint32_t i) {
   }
   const output_protocol_t protocol = profile.outputs[i].protocol;
   return protocol == OUTPUT_PROTOCOL_DSHOT || protocol == OUTPUT_PROTOCOL_BRUSHED;
+}
+
+// Motor speed follows command x voltage, so the PID output scales with the
+// chemistry's reference over the cell voltage to keep its authority through
+// the pack. A cell cannot read above the detection divisor, so the
+// compensation follows the voltage no higher.
+// Thrust follows the voltage under load: use the sag filter rather than the
+// slower display filter.
+static float motor_voltage_compensation() {
+  if (!profile.voltage.pid_voltage_compensation)
+    return 1.0f;
+
+  const float cell_voltage = state.vbat_sag_filtered / (float)state.lipo_cell_count;
+  const battery_cell_t &cell = vbat_cell();
+  return cell.comp_reference / constrain(cell_voltage, cell.comp_min, cell.detect_max);
 }
 
 static void motor_brushless_mixer_scale_calc(float throttle) {
@@ -202,10 +218,14 @@ void motor_mixer_reset(void) {
 }
 
 HOT_CODE void motor_mixer_calc(void) {
+  // Compensate ahead of the mixer scaling so it sees the real demand. Throttle
+  // stays as commanded: the pilot keeps the stick feel, and navigation trims
+  // its hover with the altitude integral.
+  const float voltage_compensation = motor_voltage_compensation();
   state.mixer_source[OUTPUT_SOURCE_THROTTLE] = state.throttle;
-  state.mixer_source[OUTPUT_SOURCE_ROLL] = state.pidoutput.roll;
-  state.mixer_source[OUTPUT_SOURCE_PITCH] = state.pidoutput.pitch;
-  state.mixer_source[OUTPUT_SOURCE_YAW] = state.pidoutput.yaw;
+  state.mixer_source[OUTPUT_SOURCE_ROLL] = state.pidoutput.roll * voltage_compensation;
+  state.mixer_source[OUTPUT_SOURCE_PITCH] = state.pidoutput.pitch * voltage_compensation;
+  state.mixer_source[OUTPUT_SOURCE_YAW] = state.pidoutput.yaw * voltage_compensation;
 
   output_apply_mixer_rules();
 

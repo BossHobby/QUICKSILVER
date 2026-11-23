@@ -302,8 +302,16 @@ typedef enum {
   PID_VOLTAGE_COMPENSATION_ACTIVE,
 } __attribute__((__packed__)) pid_voltage_compensation_t;
 
+typedef enum {
+  BATTERY_CHEMISTRY_LIPO,
+  BATTERY_CHEMISTRY_LIHV,
+  BATTERY_CHEMISTRY_LIION,
+  BATTERY_CHEMISTRY_MAX,
+} __attribute__((__packed__)) battery_chemistry_t;
+
 typedef struct {
   uint8_t lipo_cell_count;
+  battery_chemistry_t chemistry;
   pid_voltage_compensation_t pid_voltage_compensation;
   float vbattlow;
   float actual_battery_voltage;
@@ -316,6 +324,7 @@ typedef struct {
 #define VOLTAGE_MEMBERS                              \
   START_STRUCT(profile_voltage_t)                    \
   MEMBER(lipo_cell_count, uint8_t)                   \
+  MEMBER(chemistry, uint8_t)                         \
   MEMBER(pid_voltage_compensation, uint8_t)          \
   MEMBER(vbattlow, float)                            \
   MEMBER(actual_battery_voltage, float)              \

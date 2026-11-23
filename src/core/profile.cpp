@@ -675,6 +675,7 @@ const profile_t default_profile = {
 #else
         .lipo_cell_count = 0,
 #endif
+        .chemistry = BATTERY_CHEMISTRY_LIPO,
 #if defined(PID_VOLTAGE_COMPENSATION) && !defined(VEHICLE_WING)
         .pid_voltage_compensation = PID_VOLTAGE_COMPENSATION_ACTIVE,
 #else

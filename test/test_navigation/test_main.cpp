@@ -3331,6 +3331,7 @@ extern void test_navigation_motor_loop_baro_drift();
 extern void test_navigation_motor_loop_gps_altitude_off();
 extern void test_navigation_motor_loop_home_altitude_averaged();
 extern void test_navigation_motor_loop_home_after_arming();
+extern void test_motor_voltage_compensation();
 
 int main() {
   UNITY_BEGIN();
@@ -3479,5 +3480,6 @@ int main() {
   RUN_TEST(test_navigation_motor_loop_gps_altitude_off);
   RUN_TEST(test_navigation_motor_loop_home_altitude_averaged);
   RUN_TEST(test_navigation_motor_loop_home_after_arming);
+  RUN_TEST(test_motor_voltage_compensation);
   return UNITY_END();
 }

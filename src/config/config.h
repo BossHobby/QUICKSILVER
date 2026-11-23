@@ -152,7 +152,7 @@
 // #define LIPO_CELL_COUNT 1  // uncomment to override auto cell count detection
 
 // ---- PID VOLTAGE COMPENSATION ----
-// Raises PIDs automatically as battery voltage drops
+// Scales the PID output with battery voltage, to keep its authority through the pack
 // CRITICAL: ensure voltage is calibrated before use!
 #define PID_VOLTAGE_COMPENSATION
 

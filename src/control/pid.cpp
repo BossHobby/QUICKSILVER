@@ -14,7 +14,6 @@
 
 #define PID_SIZE 3
 
-#define PID_VC_FACTOR 1.33f
 // Time constant the integral decays with while it is disabled, in seconds.
 static constexpr float ITERM_DECAY_TIME = 0.05f;
 #define RELAX_FACTOR (RELAX_FACTOR_DEG * DEGTORAD)
@@ -190,17 +189,6 @@ static inline vec3_t pid_should_enable_iterm_vec() {
   return (vec3_t){{enable, enable, enable}};
 }
 
-static inline float pid_voltage_compensation() {
-  if (!profile.voltage.pid_voltage_compensation) {
-    return 1.0f;
-  }
-
-  // Thrust follows the voltage under load, so use the sag filter rather than
-  // the slower display filter.
-  const float cell_voltage = state.vbat_sag_filtered / (float)state.lipo_cell_count;
-  return constrain(mapf(cell_voltage, 2.5f, 3.85f, PID_VC_FACTOR, 1.0f), 1.0f, PID_VC_FACTOR);
-}
-
 static inline float pid_tda_compensation() {
   if (!profile.pid.throttle_dterm_attenuation.tda_active) {
     return 1.0f;
@@ -219,7 +207,6 @@ HOT_CODE void pid_calc() {
   }
 
   static vec3_t pid_output = {.roll = 0, .pitch = 0, .yaw = 0};
-  const float v_compensation = pid_voltage_compensation();
   const float tda_compensation = pid_tda_compensation();
 
 #ifndef VEHICLE_WING
@@ -258,7 +245,7 @@ HOT_CODE void pid_calc() {
     feedforward = feedforward_filter.step(feedforward);
   }
 #endif
-  const vec3_t current_kp = scaled_rates.kp * (v_compensation * pid_speed_compensation);
+  const vec3_t current_kp = scaled_rates.kp * pid_speed_compensation;
   const vec3_t current_ki = scaled_rates.ki * (state.looptime * pid_speed_compensation);
   const vec3_t current_kd = scaled_rates.kd * (state.looptime_inverse * pid_speed_compensation);
   const vec3_t iterm_enable = pid_should_enable_iterm_vec();

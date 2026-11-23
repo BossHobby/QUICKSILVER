@@ -604,28 +604,6 @@ void test_pid_iterm_decay_clamps_large_looptime(void) {
   TEST_ASSERT_EQUAL_FLOAT(0.0f, state.pid_i_term.roll);
 }
 
-// Test voltage compensation
-void test_pid_voltage_compensation(void) {
-  pid_setUp();
-  // Enable voltage compensation
-  profile.voltage.pid_voltage_compensation = PID_VOLTAGE_COMPENSATION_ACTIVE;
-  
-  state.error.roll = 1.0f;
-  state.lipo_cell_count = 4;
-
-  // A full pack needs no boost.
-  state.vbat_sag_filtered = 16.0f;
-  pid_calc();
-  const float full_p_term = state.pid_p_term.roll;
-  TEST_ASSERT_NOT_EQUAL(0.0f, full_p_term);
-
-  // Sag under load raises P immediately; the slow display voltage is ignored.
-  state.vbat_sag_filtered = 12.0f;
-  state.vbat_cell_avg = 4.0f;
-  pid_calc();
-  TEST_ASSERT_FLOAT_WITHIN(0.001f, 1.2078f, state.pid_p_term.roll / full_p_term);
-}
-
 // Test complete PID loop
 void test_pid_complete_loop(void) {
   pid_setUp();

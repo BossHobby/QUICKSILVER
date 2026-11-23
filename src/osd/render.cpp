@@ -2099,6 +2099,15 @@ TickType_t osd_display() {
     osd_menu_start();
     osd_menu_header("LOW BATTERY");
 
+    {
+      const char *chemistry_labels[] = {
+          "LIPO ",
+          "LIHV ",
+          "LIION",
+      };
+      osd_menu_select_enum_adjust(4, 4, "CHEMISTRY", 21, (uint8_t *)&profile.voltage.chemistry, chemistry_labels, 0, BATTERY_CHEMISTRY_MAX - 1);
+    }
+
     osd_menu_select(4, 5, "VOLTS/CELL ALERT");
     if (osd_menu_select_float(21, 5, profile.voltage.vbattlow, 4, 1)) {
       profile.voltage.vbattlow = osd_menu_adjust_float(profile.voltage.vbattlow, 0.1, 0, 4.2);
@@ -2481,7 +2490,7 @@ TickType_t osd_display() {
         "ACTIVE",
     };
 
-    osd_menu_select_enum_adjust(2, 4, "P-TERM VOLTAGE COMP", 23, (uint8_t *)&profile.voltage.pid_voltage_compensation, modifier_state_labels, 0, 1);
+    osd_menu_select_enum_adjust(2, 4, "PID VOLTAGE COMP", 23, (uint8_t *)&profile.voltage.pid_voltage_compensation, modifier_state_labels, 0, 1);
     osd_menu_select_enum_adjust(2, 5, "THROTTLE D ATTENUATE", 23, (uint8_t *)&profile.pid.throttle_dterm_attenuation.tda_active, modifier_state_labels, 0, 1);
 
     osd_menu_select(2, 6, "TDA BREAKPOINT");

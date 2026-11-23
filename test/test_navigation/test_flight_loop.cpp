@@ -5,6 +5,7 @@
 #include "control/control.h"
 #include "control/imu.h"
 #include "control/mission.h"
+#include "control/multi/motor.h"
 #include "control/multi/navigation.h"
 #include "control/navigation.h"
 #include "control/pid.h"
@@ -1644,4 +1645,47 @@ void test_navigation_motor_loop_home_after_arming() {
     airborne.step();
   }
   airborne.check(flags.gps_valid && !flags.home_valid, "no home latched in the air");
+}
+
+// Difference between the strongest and weakest motor for a roll demand.
+static float mixer_roll_spread(float cell_voltage) {
+  state.vbat_sag_filtered = cell_voltage;
+  motor_mixer_calc();
+  float min = state.output[0];
+  float max = state.output[0];
+  for (unsigned i = 1; i < MULTI_MOTOR_COUNT; i++) {
+    min = fminf(min, state.output[i]);
+    max = fmaxf(max, state.output[i]);
+  }
+  return max - min;
+}
+
+void test_motor_voltage_compensation() {
+  profile_set_defaults(&profile);
+  flags.in_air = 0;
+  state.lipo_cell_count = 1;
+  state.throttle = 0.5f;
+  state.pidoutput = {{0.1f, 0.0f, 0.0f}};
+
+  profile.voltage.pid_voltage_compensation = PID_VOLTAGE_COMPENSATION_ACTIVE;
+  const float reference = mixer_roll_spread(3.85f);
+  TEST_ASSERT_TRUE(reference > 0.0f);
+  // The PID output scales with the reference over the loaded cell voltage,
+  // attenuating on a fresh pack and boosting on a sagged one.
+  TEST_ASSERT_FLOAT_WITHIN(0.001f, 3.85f / 4.2f, mixer_roll_spread(4.2f) / reference);
+  TEST_ASSERT_FLOAT_WITHIN(0.001f, 3.85f / 3.3f, mixer_roll_spread(3.3f) / reference);
+  // A reading outside the cell range moves it no further.
+  TEST_ASSERT_FLOAT_WITHIN(0.001f, 3.85f / 2.9f, mixer_roll_spread(0.0f) / reference);
+
+  // Li-ion applies the tune lower in its working range and follows it further down.
+  profile.voltage.chemistry = BATTERY_CHEMISTRY_LIION;
+  TEST_ASSERT_FLOAT_WITHIN(0.001f, 1.0f, mixer_roll_spread(3.5f) / reference);
+  TEST_ASSERT_FLOAT_WITHIN(0.001f, 3.5f / 4.2f, mixer_roll_spread(4.2f) / reference);
+  TEST_ASSERT_FLOAT_WITHIN(0.001f, 3.5f / 2.65f, mixer_roll_spread(0.0f) / reference);
+  profile.voltage.chemistry = BATTERY_CHEMISTRY_LIHV;
+  TEST_ASSERT_FLOAT_WITHIN(0.001f, 1.0f, mixer_roll_spread(3.95f) / reference);
+  profile.voltage.chemistry = BATTERY_CHEMISTRY_LIPO;
+
+  profile.voltage.pid_voltage_compensation = PID_VOLTAGE_COMPENSATION_NONE;
+  TEST_ASSERT_FLOAT_WITHIN(0.001f, 1.0f, mixer_roll_spread(3.3f) / reference);
 }
