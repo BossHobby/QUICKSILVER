@@ -24,6 +24,7 @@
 //        Frames may exceed 255 bytes.
 //        the altitude field records the fused estimate (was the filtered barometer) and
 //        navigation debug 2 the barometer height; accel_filter keeps its magnitude.
+//        the GPS fix field ends with the estimated position error, which navigation accepts the fix by.
 // 0.1.0: initial versioned blackbox format.
 #define BLACKBOX_VERSION MAKE_SEMVER(0, 2, 0)
 
@@ -126,6 +127,7 @@ typedef struct {
   int16_t rf_agc;   // AGC monitor, 0-8191 of full gain
   int16_t rf_cw;    // continuous-wave interference, 0 (none) to 255 (strong)
   int16_t trust;    // state.gps_trust, percent
+  int16_t error;    // state.gps_position_error, cm (saturated)
 } blackbox_gps_fix_t;
 
 typedef struct {
