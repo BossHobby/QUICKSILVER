@@ -384,11 +384,11 @@ void test_blackbox_runs_in_own_freertos_task() {
 
 // Define constants for testing (from blackbox.c)
 void test_blackbox_navigation_roundtrip_and_unchanged_home(void) {
-  const uint32_t fields = (1 << BBOX_FIELD_GPS_COORD) | (1 << BBOX_FIELD_GPS_HOME) |
+  const uint32_t fields = (1 << BBOX_FIELD_POSITION) | (1 << BBOX_FIELD_GPS_HOME) |
                           (1 << BBOX_FIELD_ALTITUDE) | (1 << BBOX_FIELD_DEBUG);
   blackbox_t previous = {};
-  previous.gps_coord[0] = -338765432;
-  previous.gps_coord[1] = 1511234567;
+  previous.position[0] = -338765432;
+  previous.position[1] = 1511234567;
   previous.gps_home[0] = -338765000;
   previous.gps_home[1] = 1511234000;
   previous.altitude = -123;
@@ -396,11 +396,11 @@ void test_blackbox_navigation_roundtrip_and_unchanged_home(void) {
   for (int pass = 0; pass < 3; pass++) {
     blackbox_t current = previous;
     if (pass == 1) {
-      current.gps_coord[0] += 7;
-      current.gps_coord[1] -= 9;
+      current.position[0] += 7;
+      current.position[1] -= 9;
       current.altitude = 321;
     }
-    if (pass == 2) current.gps_coord[1] = -1799999999;
+    if (pass == 2) current.position[1] = -1799999999;
     uint8_t buffer[BLACKBOX_MAX_SIZE];
     cbor_value_t codec;
     cbor_encoder_init(&codec, buffer, sizeof(buffer));
@@ -420,7 +420,7 @@ void test_blackbox_navigation_roundtrip_and_unchanged_home(void) {
     for (unsigned i = 0; i < 2; i++) {
       int32_t value;
       TEST_ASSERT_TRUE(cbor_decode_int32_t(&codec, &value) >= CBOR_OK);
-      TEST_ASSERT_EQUAL_INT32(current.gps_coord[i], pass == 1 ? previous.gps_coord[i] + value : value);
+      TEST_ASSERT_EQUAL_INT32(current.position[i], pass == 1 ? previous.position[i] + value : value);
     }
     if (pass != 1) {
       TEST_ASSERT_TRUE(cbor_decode_array(&codec, &array) >= CBOR_OK);
@@ -595,6 +595,45 @@ void test_blackbox_rx_link_records_crsf_statistics(void) {
   TEST_ASSERT_EQUAL_INT16_ARRAY(expected, deltas, 11);
 }
 
+void test_blackbox_battery_and_velocity_follow_rx_link(void) {
+  const uint32_t fields = (1 << BBOX_FIELD_RX_LINK) | (1 << BBOX_FIELD_BATTERY) | (1 << BBOX_FIELD_VELOCITY);
+  blackbox_t previous = {};
+  previous.battery = {.voltage = 1680, .current = 250, .drawn = 412};
+  previous.velocity = {{1200, -350, 80}};
+  blackbox_t current = previous;
+  current.battery.voltage = 1512; // sag under a punch
+  current.battery.current = 6100;
+  current.battery.drawn = 413;
+  current.velocity = {{1150, -350, 420}};
+
+  uint8_t buffer[BLACKBOX_MAX_SIZE];
+  cbor_value_t codec;
+  cbor_encoder_init(&codec, buffer, sizeof(buffer));
+  TEST_ASSERT_EQUAL(CBOR_OK, cbor_encode_blackbox_frame(&codec, &current, &previous, BLACKBOX_FRAME_P, fields));
+  cbor_decoder_init(&codec, buffer, cbor_encoder_len(&codec));
+  cbor_container_t array;
+  TEST_ASSERT_TRUE(cbor_decode_array(&codec, &array) >= CBOR_OK);
+  uint32_t flags;
+  TEST_ASSERT_TRUE(cbor_decode_uint32_t(&codec, &flags) >= CBOR_OK);
+  const uint32_t expected_flags = BLACKBOX_FRAME_TYPE_BIT | (1 << BBOX_FIELD_BATTERY) | (1 << BBOX_FIELD_VELOCITY);
+  TEST_ASSERT_EQUAL_HEX32(expected_flags, flags); // the unchanged link is left out
+  TEST_ASSERT_TRUE(cbor_decode_skip(&codec) >= CBOR_OK); // loop
+  TEST_ASSERT_TRUE(cbor_decode_skip(&codec) >= CBOR_OK); // time
+  TEST_ASSERT_TRUE(cbor_decode_array(&codec, &array) >= CBOR_OK);
+  TEST_ASSERT_EQUAL_UINT32(3, cbor_decode_array_size(&codec, &array));
+  int16_t battery[3];
+  for (auto &delta : battery)
+    TEST_ASSERT_TRUE(cbor_decode_int16_t(&codec, &delta) >= CBOR_OK);
+  const int16_t expected_battery[3] = {-168, 5850, 1};
+  TEST_ASSERT_EQUAL_INT16_ARRAY(expected_battery, battery, 3);
+  TEST_ASSERT_TRUE(cbor_decode_array(&codec, &array) >= CBOR_OK);
+  int16_t velocity[3];
+  for (auto &delta : velocity)
+    TEST_ASSERT_TRUE(cbor_decode_int16_t(&codec, &delta) >= CBOR_OK);
+  const int16_t expected_velocity[3] = {-50, 0, 340};
+  TEST_ASSERT_EQUAL_INT16_ARRAY(expected_velocity, velocity, 3);
+}
+
 void test_blackbox_attitude_yaw_crosses_south(void) {
   const uint32_t fields = 1 << BBOX_FIELD_ATTITUDE;
   blackbox_t previous = {};
@@ -625,8 +664,8 @@ void test_blackbox_attitude_yaw_crosses_south(void) {
 void test_blackbox_full_frame_fits_device_buffer(void) {
   blackbox_t frame;
   memset(&frame, 0x7f, sizeof(frame));
-  frame.gps_coord[0] = -900000000;
-  frame.gps_coord[1] = -1800000000;
+  frame.position[0] = -900000000;
+  frame.position[1] = -1800000000;
   frame.gps_home[0] = 900000000;
   frame.gps_home[1] = 1800000000;
   frame.altitude = INT16_MIN;

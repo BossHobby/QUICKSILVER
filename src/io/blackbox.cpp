@@ -180,6 +180,13 @@ static bool compute_and_check_rx_link_delta(blackbox_rx_link_t *delta, const bla
          delta->tx_power || delta->downlink_rssi || delta->downlink_lq || delta->downlink_snr;
 }
 
+static bool compute_and_check_battery_delta(blackbox_battery_t *delta, const blackbox_battery_t *current, const blackbox_battery_t *previous) {
+  delta->voltage = delta_int16(current->voltage, previous->voltage);
+  delta->current = delta_int16(current->current, previous->current);
+  delta->drawn = delta_int16(current->drawn, previous->drawn);
+  return delta->voltage || delta->current || delta->drawn;
+}
+
 static bool debug_has_changed(const int16_t *current, const int16_t *previous, uint32_t size) {
   for (uint32_t i = 0; i < size; i++) {
     if (current[i] != previous[i]) {
@@ -238,7 +245,7 @@ cbor_result_t cbor_encode_blackbox_frame(cbor_value_t *enc, const blackbox_t *cu
   // A dateline crossing or home reset can exceed a signed 32-bit delta.
   if (frame_type == BLACKBOX_FRAME_P) {
     for (unsigned i = 0; i < 2; i++) {
-      if (((field_flags & (1 << BBOX_FIELD_GPS_COORD)) && !delta_fits_int32(current->gps_coord[i], previous->gps_coord[i])) ||
+      if (((field_flags & (1 << BBOX_FIELD_POSITION)) && !delta_fits_int32(current->position[i], previous->position[i])) ||
           ((field_flags & (1 << BBOX_FIELD_GPS_HOME)) && !delta_fits_int32(current->gps_home[i], previous->gps_home[i])))
         frame_type = BLACKBOX_FRAME_I;
     }
@@ -306,10 +313,10 @@ cbor_result_t cbor_encode_blackbox_frame(cbor_value_t *enc, const blackbox_t *cu
     }
 
     for (unsigned i = 0; i < 2; i++) {
-      if (field_flags & (1 << BBOX_FIELD_GPS_COORD)) {
-        deltas.gps_coord[i] = current->gps_coord[i] - previous->gps_coord[i];
-        if (deltas.gps_coord[i])
-          active_fields |= 1 << BBOX_FIELD_GPS_COORD;
+      if (field_flags & (1 << BBOX_FIELD_POSITION)) {
+        deltas.position[i] = current->position[i] - previous->position[i];
+        if (deltas.position[i])
+          active_fields |= 1 << BBOX_FIELD_POSITION;
       }
       if (field_flags & (1 << BBOX_FIELD_GPS_HOME)) {
         deltas.gps_home[i] = current->gps_home[i] - previous->gps_home[i];
@@ -335,6 +342,12 @@ cbor_result_t cbor_encode_blackbox_frame(cbor_value_t *enc, const blackbox_t *cu
     }
     if ((field_flags & (1 << BBOX_FIELD_RX_LINK)) && compute_and_check_rx_link_delta(&deltas.rx_link, &current->rx_link, &previous->rx_link)) {
       active_fields |= 1 << BBOX_FIELD_RX_LINK;
+    }
+    if ((field_flags & (1 << BBOX_FIELD_BATTERY)) && compute_and_check_battery_delta(&deltas.battery, &current->battery, &previous->battery)) {
+      active_fields |= 1 << BBOX_FIELD_BATTERY;
+    }
+    if ((field_flags & (1 << BBOX_FIELD_VELOCITY)) && compute_and_check_vec3_delta(&deltas.velocity, &current->velocity, &previous->velocity)) {
+      active_fields |= 1 << BBOX_FIELD_VELOCITY;
     }
     encoded_field_flags = active_fields | BLACKBOX_FRAME_TYPE_BIT;
   }
@@ -380,9 +393,9 @@ cbor_result_t cbor_encode_blackbox_frame(cbor_value_t *enc, const blackbox_t *cu
     }
   }
 
-  if (active_flags & (1 << BBOX_FIELD_GPS_COORD)) {
+  if (active_flags & (1 << BBOX_FIELD_POSITION)) {
     CBOR_CHECK_ERROR(res = cbor_encode_array(enc, 2));
-    for (const int32_t value : source->gps_coord) {
+    for (const int32_t value : source->position) {
       CBOR_CHECK_ERROR(res = cbor_encode_int32_t(enc, &value));
     }
   }
@@ -441,6 +454,14 @@ cbor_result_t cbor_encode_blackbox_frame(cbor_value_t *enc, const blackbox_t *cu
     CBOR_CHECK_ERROR(res = cbor_encode_int16_t(enc, &link.downlink_lq));
     CBOR_CHECK_ERROR(res = cbor_encode_int16_t(enc, &link.downlink_snr));
   }
+  if (active_flags & (1 << BBOX_FIELD_BATTERY)) {
+    const blackbox_battery_t &battery = source->battery;
+    CBOR_CHECK_ERROR(res = cbor_encode_array(enc, 3));
+    CBOR_CHECK_ERROR(res = cbor_encode_int16_t(enc, &battery.voltage));
+    CBOR_CHECK_ERROR(res = cbor_encode_int16_t(enc, &battery.current));
+    CBOR_CHECK_ERROR(res = cbor_encode_int16_t(enc, &battery.drawn));
+  }
+  CBOR_CHECK_ERROR(res = encode_vec3_field_if_present(enc, active_flags, BBOX_FIELD_VELOCITY, &source->velocity));
   CBOR_CHECK_ERROR(res = cbor_encode_end_indefinite(enc));
   return res;
 }
@@ -543,9 +564,9 @@ __attribute__((noinline)) static void blackbox_capture_frame() {
   blackbox_t &blackbox = mailbox.frame;
   blackbox.loop = capture.sequence;
   blackbox.time = time_micros();
-  if (BLACKBOX_FIELD_ENABLED(field_flags, BBOX_FIELD_GPS_COORD)) {
-    blackbox.gps_coord[0] = state.gps_coord.lat;
-    blackbox.gps_coord[1] = state.gps_coord.lon;
+  if (BLACKBOX_FIELD_ENABLED(field_flags, BBOX_FIELD_POSITION)) {
+    blackbox.position[0] = state.position.lat;
+    blackbox.position[1] = state.position.lon;
   }
   if (BLACKBOX_FIELD_ENABLED(field_flags, BBOX_FIELD_GPS_HOME)) {
     blackbox.gps_home[0] = state.home.lat;
@@ -652,6 +673,19 @@ __attribute__((noinline)) static void blackbox_capture_frame() {
         .downlink_lq = (int16_t)(crsf ? crsf_stats.downlink_link_quality : 0),
         .downlink_snr = (int16_t)(crsf ? crsf_stats.downlink_snr : 0),
     };
+  }
+
+  if (BLACKBOX_FIELD_ENABLED(field_flags, BBOX_FIELD_BATTERY)) {
+    // IO writes these; a sample may mix two battery passes.
+    blackbox.battery = {
+        .voltage = blackbox_compress_float(state.vbat),
+        .current = blackbox_compress_float(state.ibat * 0.001f),
+        .drawn = (int16_t)constrain(state.ibat_drawn, 0.0f, 32767.0f),
+    };
+  }
+
+  if (BLACKBOX_FIELD_ENABLED(field_flags, BBOX_FIELD_VELOCITY)) {
+    blackbox_compress_vec3(&blackbox.velocity, &state.velocity);
   }
 
   mailbox.pending.store(true, std::memory_order_release);

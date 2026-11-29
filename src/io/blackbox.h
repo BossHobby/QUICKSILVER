@@ -28,6 +28,10 @@
 //        the GPS fix field ends with the estimated position error, which navigation accepts the fix by.
 //        add the RX link field (link quality, RSSI dBm and SNR dB, CRSF antennas, RF mode, TX power
 //        and downlink) after GPS fix.
+//        the GPS coordinate field is the position field: the navigation position estimate
+//        (was the raw GPS fix).
+//        add the battery (unfiltered voltage and current, consumed charge) and velocity (north, east, up
+//        estimate) fields after RX link.
 // 0.1.0: initial versioned blackbox format.
 #define BLACKBOX_VERSION MAKE_SEMVER(0, 2, 0)
 
@@ -49,7 +53,7 @@ typedef enum {
   BBOX_FIELD_GYRO_FILTER,
   BBOX_FIELD_OUTPUT,
   BBOX_FIELD_CPU_LOAD,
-  BBOX_FIELD_GPS_COORD,
+  BBOX_FIELD_POSITION,
   BBOX_FIELD_GPS_HOME,
   BBOX_FIELD_ALTITUDE,
   BBOX_FIELD_DEBUG,
@@ -57,6 +61,8 @@ typedef enum {
   BBOX_FIELD_GPS_VEL,
   BBOX_FIELD_GPS_FIX,
   BBOX_FIELD_RX_LINK,
+  BBOX_FIELD_BATTERY,
+  BBOX_FIELD_VELOCITY,
 
   BBOX_FIELD_MAX,
 } blackbox_field_t;
@@ -150,6 +156,13 @@ typedef struct {
   int16_t downlink_snr;  // dB
 } blackbox_rx_link_t;
 
+// Logged as int16 members like blackbox_gps_fix_t.
+typedef struct {
+  int16_t voltage; // state.vbat, unfiltered, 0.01 V
+  int16_t current; // state.ibat, unfiltered, 0.01 A (saturated)
+  int16_t drawn;   // state.ibat_drawn, mAh (saturated)
+} blackbox_battery_t;
+
 typedef struct {
   uint32_t loop;
   uint32_t time;
@@ -173,7 +186,7 @@ typedef struct {
 
   uint16_t cpu_load; // system load percentage 0-100 (since blackbox 0.2.0)
 
-  int32_t gps_coord[2]; // latitude, longitude; degrees * 1e7
+  int32_t position[2]; // state.position latitude, longitude; degrees * 1e7
   int32_t gps_home[2];  // same order and units; captured home used by navigation
   int16_t altitude;     // state.altitude, decimeters above launch; saturated
 
@@ -186,6 +199,8 @@ typedef struct {
   compact_vec3_t gps_vel; // GPS north, east, down velocity; m/s scaled like other vec3 fields
   blackbox_gps_fix_t gps_fix;
   blackbox_rx_link_t rx_link;
+  blackbox_battery_t battery;
+  compact_vec3_t velocity; // state.velocity north, east, up; m/s scaled like other vec3 fields
 } blackbox_t;
 
 // Frame types for I-frame/P-frame encoding
