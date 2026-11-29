@@ -1,6 +1,7 @@
 #include "driver/i2c.h"
 
 #include "driver/interrupt.h"
+#include "driver/time.h"
 
 const i2c_port_def_t i2c_port_defs[I2C_PORT_MAX] = {
     {},
@@ -90,6 +91,7 @@ void i2c_write_reg_bytes(const i2c_bus_device_t *bus, const uint8_t reg, const u
   txn->data = (uint8_t *)data;
   txn->size = size;
   txn->offset = 0;
+  txn->start_us = time_micros();
 
   const i2c_port_def_t *def = &i2c_port_defs[bus->port];
 #if defined(STM32F4)
@@ -111,6 +113,7 @@ void i2c_read_reg_bytes(const i2c_bus_device_t *bus, const uint8_t reg, uint8_t 
   txn->data = (uint8_t *)data;
   txn->size = size;
   txn->offset = 0;
+  txn->start_us = time_micros();
 
   const i2c_port_def_t *def = &i2c_port_defs[bus->port];
 #if defined(STM32F4)
@@ -182,9 +185,12 @@ static void i2c_irq_handler(const i2c_ports_t port) {
       LL_I2C_GenerateStopCondition(def->channel);
     }
   } else if (LL_I2C_IsActiveFlag_STOP(def->channel)) {
+    // The peripheral sends this STOP by itself after a NACK.
+    const bool nack = LL_I2C_IsActiveFlag_NACK(def->channel);
+    LL_I2C_ClearFlag_NACK(def->channel);
     LL_I2C_ClearFlag_STOP(def->channel);
     CLEAR_BIT(def->channel->CR1, LL_I2C_CR1_TXIE | LL_I2C_CR1_RXIE | LL_I2C_CR1_STOPIE | LL_I2C_CR1_TCIE);
-    txn->status = TXN_IDLE;
+    txn->status = nack ? TXN_FAILED : TXN_IDLE;
     i2c_notify_from_isr();
   }
 #endif
@@ -197,7 +203,7 @@ static void i2c_err_irq_handler(const i2c_ports_t port) {
   if (LL_I2C_IsActiveFlag_AF(def->channel)) {
     LL_I2C_ClearFlag_AF(def->channel);
     LL_I2C_GenerateStopCondition(def->channel);
-    txn->status = TXN_IDLE;
+    txn->status = TXN_FAILED;
     i2c_notify_from_isr();
   }
 #endif

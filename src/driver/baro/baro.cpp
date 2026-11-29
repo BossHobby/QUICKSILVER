@@ -102,9 +102,14 @@ TickType_t baro_update() {
   if (baro_type == BARO_TYPE_INVALID)
     return portMAX_DELAY;
 
-  // The transfer's completion interrupt wakes the worker to continue.
-  if (!i2c_is_idle(&baro_bus))
-    return portMAX_DELAY;
+  // The transfer's completion interrupt wakes the worker to continue; the
+  // timeout covers one that stalled without it. A failed transfer is dropped,
+  // so a silent barometer stops publishing.
+  if (!i2c_is_idle(&baro_bus)) {
+    if (!i2c_txn_failed(&baro_bus))
+      return pdMS_TO_TICKS(I2C_TXN_TIMEOUT_MS);
+    baro_phase = BARO_PHASE_IDLE;
+  }
 
   const uint32_t now = time_micros();
   switch (baro_phase) {
@@ -112,7 +117,7 @@ TickType_t baro_update() {
     if (baro->data_ready(baro_status)) {
       i2c_read_reg_bytes(&baro_bus, baro->data_reg, baro_data, sizeof(baro_data));
       baro_phase = BARO_PHASE_DATA;
-      return portMAX_DELAY;
+      return pdMS_TO_TICKS(I2C_TXN_TIMEOUT_MS);
     }
     // The device-side conversion has no interrupt; poll its status shortly.
     next_read_us = now + BARO_CONVERSION_POLL_US;
@@ -134,7 +139,7 @@ TickType_t baro_update() {
   next_read_us = now + BARO_UPDATE_PERIOD_US;
   i2c_read_reg_bytes(&baro_bus, baro->status_reg, &baro_status, 1);
   baro_phase = BARO_PHASE_STATUS;
-  return portMAX_DELAY;
+  return pdMS_TO_TICKS(I2C_TXN_TIMEOUT_MS);
 #else
   return portMAX_DELAY;
 #endif

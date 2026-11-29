@@ -3,6 +3,7 @@
 #include <hardware/i2c.h>
 
 #include "driver/interrupt.h"
+#include "driver/time.h"
 
 #ifdef USE_I2C
 
@@ -55,6 +56,7 @@ static void i2c_txn_start(const i2c_bus_device_t *bus, i2c_txn_mode_t mode, cons
   txn->data = data;
   txn->size = size;
   txn->offset = 0;
+  txn->start_us = time_micros();
   i2c_rx_offset[bus->port] = 0;
 
   i2c_hw_t *hw = i2c_port_defs[bus->port].channel;

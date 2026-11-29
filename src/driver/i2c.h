@@ -10,6 +10,10 @@
 #include "driver/gpio.h"
 #include "driver/rcc.h"
 
+// A transaction still in flight after this has stalled: lost arbitration, a
+// line held low or a slave stretching the clock raise no completion interrupt.
+static constexpr uint32_t I2C_TXN_TIMEOUT_MS = 10;
+
 typedef struct {
   uint8_t channel_index;
   i2c_port_t *channel;
@@ -33,6 +37,9 @@ typedef enum {
   TXN_IDLE,
   TXN_REG,
   TXN_DATA,
+  // Ended without an acknowledge or on a bus error. The port stays claimed
+  // until its device collects the failure with i2c_txn_failed().
+  TXN_FAILED,
 } i2c_txn_status_t;
 
 typedef struct {
@@ -44,6 +51,7 @@ typedef struct {
   uint8_t *data;
   uint8_t size;
   uint8_t offset;
+  uint32_t start_us; // time_micros() when the transaction started
 } i2c_txn_t;
 
 typedef struct {
@@ -57,13 +65,19 @@ extern const i2c_port_def_t i2c_port_defs[I2C_PORT_MAX];
 bool i2c_bus_device_init(const i2c_bus_device_t *bus);
 
 // Wakes the IO worker when a transaction completes in the I2C ISR. Coalesced:
-// only the owning device's update reports portMAX_DELAY while a transfer is
-// in flight; everything else keeps its own deadline.
+// only the owning device's update reports I2C_TXN_TIMEOUT_MS while a transfer
+// is in flight; everything else keeps its own deadline.
 void i2c_notify_from_isr();
 
 static inline bool i2c_is_idle(const i2c_bus_device_t *bus) {
   return i2c_dev[bus->port].txn.status.load(std::memory_order_acquire) == TXN_IDLE;
 }
+// Collects a failure of this device's transaction and frees the port: true
+// after TXN_FAILED, or once the transaction stalled past I2C_TXN_TIMEOUT_MS,
+// which also resets the port. The read buffer is then invalid. Another
+// device's transaction is left to its owner, which has to learn of the failure.
+bool i2c_txn_failed(const i2c_bus_device_t *bus);
+// Returns once the port is idle, collecting a failed transaction.
 void i2c_wait_idle(const i2c_bus_device_t *bus);
 
 void i2c_write_reg(const i2c_bus_device_t *bus, const uint8_t reg, const uint8_t data);
