@@ -41,6 +41,9 @@
 //        motor: drop torque_boost and throttle_boost.
 //        pid: drop stick_profile and stick_rates; multirotor kff is the setpoint feedforward.
 //        osd: add the last detected screen canvas.
+//        osd: merge fuelgauge and filtered volts into one volts element and gyro temp into
+//            a temp element; add per-element options for their source and scale.
+//        osd: add metric or imperial units.
 // 0.2.7 (20e42bd6): profile: bump version for watts osd element.
 // 0.2.6 (0101bd67): profile: bump version for throttle curve.
 // 0.2.5 (c9dec9f1): add osd profiles.
@@ -489,8 +492,16 @@ typedef struct {
   MEMBER(rows, uint8_t)                \
   END_STRUCT()
 
+// Units of every OSD distance, speed and temperature, in elements and
+// status messages alike.
+typedef enum {
+  OSD_UNITS_METRIC,
+  OSD_UNITS_IMPERIAL,
+} __attribute__((__packed__)) osd_units_t;
+
 typedef struct {
   uint8_t guac_mode;
+  osd_units_t units;
   profile_osd_canvas_t canvas;
   profile_osd_profile_t profiles[OSD_PROFILE_MAX];
 } profile_osd_t;
@@ -498,6 +509,7 @@ typedef struct {
 #define OSD_MEMBERS                                              \
   START_STRUCT(profile_osd_t)                                    \
   MEMBER(guac_mode, uint8_t)                                     \
+  MEMBER(units, uint8_t)                                         \
   MEMBER(canvas, profile_osd_canvas_t)                           \
   ARRAY_MEMBER(profiles, OSD_PROFILE_MAX, profile_osd_profile_t) \
   END_STRUCT()

@@ -349,68 +349,67 @@ const profile_t default_profile = {
 
     .osd = {
         .guac_mode = 0,
+        .units = OSD_UNITS_METRIC,
         .canvas = {.cols = 0, .rows = 0},
         .profiles = {
             [OSD_PROFILE_1] = {
                 .callsign = "QUICKSILVER",
                 .elements = {
-                    ENCODE_OSD_ELEMENT(1, 1, 9, 1, 19, 0),    // OSD_CALLSIGN
-                    ENCODE_OSD_ELEMENT(1, 0, 11, 14, 21, 17), // OSD_CELL_COUNT
-                    ENCODE_OSD_ELEMENT(0, 0, 1, 14, 0, 17),   // OSD_FUELGAUGE_VOLTS
-                    ENCODE_OSD_ELEMENT(1, 0, 14, 14, 24, 17), // OSD_FILTERED_VOLTS
-                    ENCODE_OSD_ELEMENT(1, 0, 24, 14, 44, 17), // OSD_GYRO_TEMP
-                    ENCODE_OSD_ELEMENT(1, 0, 10, 13, 20, 16), // OSD_FLIGHT_MODE
-                    ENCODE_OSD_ELEMENT(1, 0, 24, 1, 44, 0),   // OSD_RSSI
-                    ENCODE_OSD_ELEMENT(1, 0, 24, 13, 44, 16), // OSD_STOPWATCH
-                    ENCODE_OSD_ELEMENT(1, 0, 4, 6, 14, 8),    // OSD_SYSTEM_STATUS
-                    ENCODE_OSD_ELEMENT(1, 0, 1, 1, 0, 0),     // OSD_THROTTLE
-                    ENCODE_OSD_ELEMENT(0, 0, 1, 1, 0, 0),     // OSD_VTX_CHANNEL
-                    ENCODE_OSD_ELEMENT(1, 0, 1, 14, 0, 17),   // OSD_CURRENT_DRAW
-                    ENCODE_OSD_ELEMENT(0, 0, 14, 6, 15, 8),   // OSD_CROSSHAIR
-                    ENCODE_OSD_ELEMENT(1, 0, 1, 13, 0, 16),   // OSD_CURRENT_DRAWN
-                    ENCODE_OSD_ELEMENT(0, 0, 7, 14, 10, 17),   // OSD_WATTS
-                    ENCODE_OSD_ELEMENT(0, 0, 1, 12, 0, 15),    // OSD_GPS_SATS
-                    ENCODE_OSD_ELEMENT(0, 0, 8, 12, 10, 15),   // OSD_GPS_SPEED
-                    ENCODE_OSD_ELEMENT(0, 0, 12, 12, 19, 15),  // OSD_ROVER_INCLINOMETER
-                    ENCODE_OSD_ELEMENT(0, 0, 24, 2, 44, 1),    // OSD_CRSF_TX_POWER
-                    ENCODE_OSD_ELEMENT(0, 0, 1, 2, 0, 1),      // OSD_ALTITUDE
-                    ENCODE_OSD_ELEMENT(0, 0, 12, 2, 22, 1),    // OSD_GPS_HOME
-                    ENCODE_OSD_ELEMENT(0, 0, 1, 3, 0, 2),      // OSD_VARIO
-                    ENCODE_OSD_ELEMENT(0, 0, 8, 11, 10, 14),   // OSD_WING_AIRSPEED
-                    ENCODE_OSD_ELEMENT(0, 0, 8, 10, 10, 13),   // OSD_WIND
-                    ENCODE_OSD_ELEMENT(0, 0, 24, 3, 44, 2),    // OSD_RSSI_DBM
-                    ENCODE_OSD_ELEMENT(0, 0, 24, 4, 44, 3),    // OSD_SNR
+                    ENCODE_OSD_ELEMENT(1, 1, 9, 1, 21, 1, 0),     // OSD_CALLSIGN
+                    ENCODE_OSD_ELEMENT(1, 0, 13, 14, 23, 18, 0),  // OSD_CELL_COUNT
+                    ENCODE_OSD_ELEMENT(1, 0, 15, 14, 25, 18, 0),  // OSD_VOLTS
+                    ENCODE_OSD_ELEMENT(0, 0, 24, 14, 46, 18, 0),  // OSD_TEMP
+                    ENCODE_OSD_ELEMENT(1, 0, 10, 13, 21, 17, 0),  // OSD_FLIGHT_MODE
+                    ENCODE_OSD_ELEMENT(1, 0, 24, 1, 46, 1, 0),    // OSD_RSSI
+                    ENCODE_OSD_ELEMENT(1, 0, 24, 13, 46, 17, 0),  // OSD_STOPWATCH
+                    ENCODE_OSD_ELEMENT(1, 0, 4, 5, 15, 6, 0),     // OSD_SYSTEM_STATUS
+                    ENCODE_OSD_ELEMENT(1, 0, 1, 1, 1, 1, 0),      // OSD_THROTTLE
+                    ENCODE_OSD_ELEMENT(0, 0, 24, 10, 46, 11, 0),  // OSD_VTX_CHANNEL
+                    ENCODE_OSD_ELEMENT(1, 0, 1, 14, 1, 18, 0),    // OSD_CURRENT_DRAW
+                    ENCODE_OSD_ELEMENT(0, 0, 14, 7, 25, 9, 0),    // OSD_CROSSHAIR
+                    ENCODE_OSD_ELEMENT(1, 0, 1, 13, 1, 17, 0),    // OSD_CURRENT_DRAWN
+                    ENCODE_OSD_ELEMENT(0, 0, 7, 14, 7, 18, 0),    // OSD_WATTS
+                    ENCODE_OSD_ELEMENT(0, 0, 1, 10, 1, 11, 0),    // OSD_GPS_SATS
+                    ENCODE_OSD_ELEMENT(0, 0, 1, 9, 1, 10, 0),     // OSD_GPS_SPEED
+                    ENCODE_OSD_ELEMENT(0, 0, 1, 8, 1, 9, 0),      // OSD_ROVER_INCLINOMETER
+                    ENCODE_OSD_ELEMENT(0, 0, 24, 2, 46, 2, 0),    // OSD_CRSF_TX_POWER
+                    ENCODE_OSD_ELEMENT(0, 0, 1, 2, 1, 2, 0),      // OSD_ALTITUDE
+                    ENCODE_OSD_ELEMENT(0, 0, 12, 2, 23, 2, 0),    // OSD_GPS_HOME
+                    ENCODE_OSD_ELEMENT(0, 0, 1, 3, 1, 3, 0),      // OSD_VARIO
+                    ENCODE_OSD_ELEMENT(0, 0, 1, 8, 1, 9, 0),      // OSD_WING_AIRSPEED
+                    ENCODE_OSD_ELEMENT(0, 0, 1, 7, 1, 8, 0),      // OSD_WIND
+                    ENCODE_OSD_ELEMENT(0, 0, 24, 3, 46, 3, 0),    // OSD_RSSI_DBM
+                    ENCODE_OSD_ELEMENT(0, 0, 24, 4, 46, 4, 0),    // OSD_SNR
                 },
             },
             [OSD_PROFILE_2] = {
                 .callsign = "QUICKSILVER",
                 .elements = {
-                    ENCODE_OSD_ELEMENT(0, 1, 9, 1, 19, 0),    // OSD_CALLSIGN
-                    ENCODE_OSD_ELEMENT(0, 0, 11, 14, 21, 17), // OSD_CELL_COUNT
-                    ENCODE_OSD_ELEMENT(0, 0, 1, 14, 0, 17),   // OSD_FUELGAUGE_VOLTS
-                    ENCODE_OSD_ELEMENT(0, 0, 14, 14, 24, 17), // OSD_FILTERED_VOLTS
-                    ENCODE_OSD_ELEMENT(0, 0, 24, 14, 44, 17), // OSD_GYRO_TEMP
-                    ENCODE_OSD_ELEMENT(0, 0, 10, 13, 20, 16), // OSD_FLIGHT_MODE
-                    ENCODE_OSD_ELEMENT(0, 0, 24, 1, 44, 0),   // OSD_RSSI
-                    ENCODE_OSD_ELEMENT(0, 0, 24, 13, 44, 16), // OSD_STOPWATCH
-                    ENCODE_OSD_ELEMENT(0, 0, 4, 6, 14, 8),    // OSD_SYSTEM_STATUS
-                    ENCODE_OSD_ELEMENT(0, 0, 1, 1, 0, 0),     // OSD_THROTTLE
-                    ENCODE_OSD_ELEMENT(0, 0, 1, 1, 0, 0),     // OSD_VTX_CHANNEL
-                    ENCODE_OSD_ELEMENT(0, 0, 1, 14, 0, 17),   // OSD_CURRENT_DRAW
-                    ENCODE_OSD_ELEMENT(0, 0, 14, 6, 15, 8),   // OSD_CROSSHAIR
-                    ENCODE_OSD_ELEMENT(0, 0, 1, 13, 0, 16),   // OSD_CURRENT_DRAWN
-                    ENCODE_OSD_ELEMENT(0, 0, 7, 14, 10, 17),   // OSD_WATTS
-                    ENCODE_OSD_ELEMENT(0, 0, 1, 12, 0, 15),    // OSD_GPS_SATS
-                    ENCODE_OSD_ELEMENT(0, 0, 8, 12, 10, 15),   // OSD_GPS_SPEED
-                    ENCODE_OSD_ELEMENT(0, 0, 12, 12, 19, 15),  // OSD_ROVER_INCLINOMETER
-                    ENCODE_OSD_ELEMENT(0, 0, 24, 2, 44, 1),    // OSD_CRSF_TX_POWER
-                    ENCODE_OSD_ELEMENT(0, 0, 1, 2, 0, 1),      // OSD_ALTITUDE
-                    ENCODE_OSD_ELEMENT(0, 0, 12, 2, 22, 1),    // OSD_GPS_HOME
-                    ENCODE_OSD_ELEMENT(0, 0, 1, 3, 0, 2),      // OSD_VARIO
-                    ENCODE_OSD_ELEMENT(0, 0, 8, 11, 10, 14),   // OSD_WING_AIRSPEED
-                    ENCODE_OSD_ELEMENT(0, 0, 8, 10, 10, 13),   // OSD_WIND
-                    ENCODE_OSD_ELEMENT(0, 0, 24, 3, 44, 2),    // OSD_RSSI_DBM
-                    ENCODE_OSD_ELEMENT(0, 0, 24, 4, 44, 3),    // OSD_SNR
+                    ENCODE_OSD_ELEMENT(0, 1, 9, 1, 21, 1, 0),     // OSD_CALLSIGN
+                    ENCODE_OSD_ELEMENT(0, 0, 13, 14, 23, 18, 0),  // OSD_CELL_COUNT
+                    ENCODE_OSD_ELEMENT(0, 0, 15, 14, 25, 18, 0),  // OSD_VOLTS
+                    ENCODE_OSD_ELEMENT(0, 0, 24, 14, 46, 18, 0),  // OSD_TEMP
+                    ENCODE_OSD_ELEMENT(0, 0, 10, 13, 21, 17, 0),  // OSD_FLIGHT_MODE
+                    ENCODE_OSD_ELEMENT(0, 0, 24, 1, 46, 1, 0),    // OSD_RSSI
+                    ENCODE_OSD_ELEMENT(0, 0, 24, 13, 46, 17, 0),  // OSD_STOPWATCH
+                    ENCODE_OSD_ELEMENT(0, 0, 4, 5, 15, 6, 0),     // OSD_SYSTEM_STATUS
+                    ENCODE_OSD_ELEMENT(0, 0, 1, 1, 1, 1, 0),      // OSD_THROTTLE
+                    ENCODE_OSD_ELEMENT(0, 0, 24, 10, 46, 11, 0),  // OSD_VTX_CHANNEL
+                    ENCODE_OSD_ELEMENT(0, 0, 1, 14, 1, 18, 0),    // OSD_CURRENT_DRAW
+                    ENCODE_OSD_ELEMENT(0, 0, 14, 7, 25, 9, 0),    // OSD_CROSSHAIR
+                    ENCODE_OSD_ELEMENT(0, 0, 1, 13, 1, 17, 0),    // OSD_CURRENT_DRAWN
+                    ENCODE_OSD_ELEMENT(0, 0, 7, 14, 7, 18, 0),    // OSD_WATTS
+                    ENCODE_OSD_ELEMENT(0, 0, 1, 10, 1, 11, 0),    // OSD_GPS_SATS
+                    ENCODE_OSD_ELEMENT(0, 0, 1, 9, 1, 10, 0),     // OSD_GPS_SPEED
+                    ENCODE_OSD_ELEMENT(0, 0, 1, 8, 1, 9, 0),      // OSD_ROVER_INCLINOMETER
+                    ENCODE_OSD_ELEMENT(0, 0, 24, 2, 46, 2, 0),    // OSD_CRSF_TX_POWER
+                    ENCODE_OSD_ELEMENT(0, 0, 1, 2, 1, 2, 0),      // OSD_ALTITUDE
+                    ENCODE_OSD_ELEMENT(0, 0, 12, 2, 23, 2, 0),    // OSD_GPS_HOME
+                    ENCODE_OSD_ELEMENT(0, 0, 1, 3, 1, 3, 0),      // OSD_VARIO
+                    ENCODE_OSD_ELEMENT(0, 0, 1, 8, 1, 9, 0),      // OSD_WING_AIRSPEED
+                    ENCODE_OSD_ELEMENT(0, 0, 1, 7, 1, 8, 0),      // OSD_WIND
+                    ENCODE_OSD_ELEMENT(0, 0, 24, 3, 46, 3, 0),    // OSD_RSSI_DBM
+                    ENCODE_OSD_ELEMENT(0, 0, 24, 4, 46, 4, 0),    // OSD_SNR
                 },
             },
         },

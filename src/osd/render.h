@@ -67,9 +67,8 @@ typedef enum {
 typedef enum {
   OSD_CALLSIGN,
   OSD_CELL_COUNT,
-  OSD_FUELGAUGE_VOLTS,
-  OSD_FILTERED_VOLTS,
-  OSD_GYRO_TEMP,
+  OSD_VOLTS,
+  OSD_TEMP,
   OSD_FLIGHT_MODE,
   OSD_RSSI,
   OSD_STOPWATCH,
@@ -102,10 +101,28 @@ typedef struct {
   uint32_t pos_sd_y : 5;
   uint32_t pos_hd_x : 8;
   uint32_t pos_hd_y : 8;
-  uint32_t _unused : 4;
+  // Element-specific presentation, one of the option enums below; 0 is the
+  // default and elements without options ignore it.
+  uint32_t option : 4;
 } __attribute__((packed)) osd_element_t;
 
-#define ENCODE_OSD_ELEMENT(active, attr, sd_x, sd_y, hd_x, hd_y) ((hd_y << 20) | (hd_x << 12) | (sd_y << 7) | (sd_x << 2) | (attr << 1) | active)
+#define ENCODE_OSD_ELEMENT(active, attr, sd_x, sd_y, hd_x, hd_y, option) (((uint32_t)(option) << 28) | (hd_y << 20) | (hd_x << 12) | (sd_y << 7) | (sd_x << 2) | (attr << 1) | active)
+
+// OSD_VOLTS: the display-filtered voltage under load, or the sag-compensated
+// estimate the low battery warning uses, per cell or for the whole pack.
+typedef enum {
+  OSD_VOLTS_CELL,
+  OSD_VOLTS_CELL_COMPENSATED,
+  OSD_VOLTS_PACK,
+  OSD_VOLTS_PACK_COMPENSATED,
+} osd_volts_option_t;
+
+// OSD_TEMP: the gyro's or the MCU's temperature.
+typedef enum {
+  OSD_TEMP_GYRO,
+  OSD_TEMP_CPU,
+} osd_temp_option_t;
+
 // Clamp at draw time so a smaller canvas never rewrites the stored layout.
 #define pos_x(el) MIN((uint32_t)(osd_is_hd() ? el->pos_hd_x : el->pos_sd_x), (uint32_t)(osd_screen.cols - 1))
 #define pos_y(el) MIN((uint32_t)(osd_is_hd() ? el->pos_hd_y : el->pos_sd_y), (uint32_t)(osd_layout_rows() - 1))
