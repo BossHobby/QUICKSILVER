@@ -3,6 +3,7 @@
 #include <math.h>
 
 #include "control/control.h"
+#include "core/target.h"
 #include "core/tasks.h"
 #include "driver/i2c.h"
 #include "driver/time.h"
@@ -77,6 +78,7 @@ baro_types_t baro_init() {
 #endif
   const baro_types_t detected = baro_detect();
   flags.baro_detected = detected != BARO_TYPE_INVALID;
+  target_info.baro_id = detected;
   return detected;
 }
 

@@ -42,6 +42,7 @@ target_info_t target_info = {
     },
 
     .gyro_id = 0x0,
+    .baro_id = 0x0,
 
 #ifdef VEHICLE_ROVER
     .vehicle_type = VEHICLE_TYPE_ROVER,
