@@ -693,6 +693,9 @@ const profile_t default_profile = {
             .finish_ms = 2000,
         },
         .turn_coordination = 1,
+        .airspeed_sensor = AIRSPEED_SENSOR_NONE,
+        .airspeed_use = 0,
+        .airspeed_scale = 1.0f,
     },
     .navigation = {
         .rth_altitude = 10.0f,   // 10m above current position

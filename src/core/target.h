@@ -494,7 +494,8 @@ typedef struct {
   rx_protocol_t rx_protocols[RX_PROTOCOL_MAX];
 
   uint8_t gyro_id;
-  uint8_t baro_id; // baro_types_t found by baro_init(), BARO_TYPE_INVALID without one
+  uint8_t baro_id;     // baro_types_t found by baro_init(), BARO_TYPE_INVALID without one
+  uint8_t airspeed_id; // airspeed_sensor_t detected for profile.wing.airspeed_sensor, AIRSPEED_SENSOR_NONE without one; IO detects again when a disarmed profile write changes the selection
   uint8_t vehicle_type;
 
   uint8_t uid[8]; // get_chip_uid64(), big-endian
@@ -510,6 +511,7 @@ typedef struct {
   ARRAY_MEMBER(rx_protocols, RX_PROTOCOL_MAX, uint8_t) \
   MEMBER(gyro_id, uint8_t)                             \
   MEMBER(baro_id, uint8_t)                             \
+  MEMBER(airspeed_id, uint8_t)                         \
   MEMBER(vehicle_type, uint8_t)                        \
   BSTR_MEMBER(uid, 8)                                  \
   END_STRUCT()

@@ -20,7 +20,7 @@ void i2c_notify_from_isr() {
     return;
   }
   BaseType_t wake = pdFALSE;
-  xTaskNotifyFromISR(threads[THREAD_IO].handle, IO_WORK_BARO, eSetBits, &wake);
+  xTaskNotifyFromISR(threads[THREAD_IO].handle, IO_WORK_BARO | IO_WORK_AIRSPEED, eSetBits, &wake);
   portYIELD_FROM_ISR(wake);
 }
 
@@ -182,6 +182,10 @@ bool i2c_txn_failed(const i2c_bus_device_t *bus) {
     i2c_device_init(bus->port);
   }
   txn->status = TXN_IDLE;
+
+  // No interrupt follows; wake a device waiting for the shared port.
+  if (threads[THREAD_IO].handle != nullptr)
+    xTaskNotify(threads[THREAD_IO].handle, IO_WORK_BARO | IO_WORK_AIRSPEED, eSetBits);
   return true;
 }
 

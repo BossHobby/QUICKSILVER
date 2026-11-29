@@ -608,6 +608,21 @@ void test_osd_element_options_and_units() {
   render_rx_link_row(row, 7);
   TEST_ASSERT_EQUAL_STRING("\x70  36\x9e", row);
 
+#ifdef VEHICLE_WING
+  state.airspeed = 15.0f;
+  state.pitot_airspeed = 12.5f;
+  show(OSD_WING_AIRSPEED, OSD_AIRSPEED_FLOWN);
+  render_rx_link_row(row, 7);
+  TEST_ASSERT_EQUAL_STRING("\x70" "A 54\x9e", row);
+  // The sensor's reading shows only while its samples are fresh.
+  show(OSD_WING_AIRSPEED, OSD_AIRSPEED_PITOT);
+  render_rx_link_row(row, 7);
+  TEST_ASSERT_EQUAL_STRING("\x70P --\x9e", row);
+  flags.pitot_valid = 1;
+  render_rx_link_row(row, 7);
+  TEST_ASSERT_EQUAL_STRING("\x70P 45\x9e", row);
+#endif
+
   char distance[5] = {};
   osd_format_distance(distance, 250.0f);
   TEST_ASSERT_EQUAL_STRING("250\x0c", distance);

@@ -124,6 +124,29 @@ void i2c_read_reg_bytes(const i2c_bus_device_t *bus, const uint8_t reg, uint8_t 
 #endif
 }
 
+void i2c_read_bytes(const i2c_bus_device_t *bus, uint8_t *data, const uint32_t size) {
+  i2c_wait_idle(bus);
+
+  // Starts in the data phase, as the read half of a register read.
+  i2c_txn_t *txn = &i2c_dev[bus->port].txn;
+  txn->address = bus->address;
+  txn->mode = MODE_READ;
+  txn->status = TXN_DATA;
+  txn->reg = 0;
+  txn->data = data;
+  txn->size = size;
+  txn->offset = 0;
+  txn->start_us = time_micros();
+
+  const i2c_port_def_t *def = &i2c_port_defs[bus->port];
+#if defined(STM32F4)
+  LL_I2C_GenerateStartCondition(def->channel);
+#else
+  SET_BIT(def->channel->CR1, LL_I2C_CR1_RXIE | LL_I2C_CR1_STOPIE);
+  LL_I2C_HandleTransfer(def->channel, bus->address << 1, LL_I2C_ADDRSLAVE_7BIT, size, LL_I2C_MODE_SOFTEND, LL_I2C_GENERATE_START_READ);
+#endif
+}
+
 static void i2c_irq_handler(const i2c_ports_t port) {
   i2c_txn_t *txn = &i2c_dev[port].txn;
   const i2c_port_def_t *def = &i2c_port_defs[port];
@@ -140,6 +163,9 @@ static void i2c_irq_handler(const i2c_ports_t port) {
       LL_I2C_TransmitData8(def->channel, txn->reg);
       LL_I2C_EnableIT_BUF(def->channel);
       txn->status = TXN_DATA;
+    } else {
+      // A read without a register phase has not enabled receive interrupts.
+      LL_I2C_EnableIT_BUF(def->channel);
     }
   } else if (LL_I2C_IsActiveFlag_RXNE(def->channel)) {
     txn->data[txn->offset++] = LL_I2C_ReceiveData8(def->channel);

@@ -45,13 +45,13 @@ void i2c_device_init(i2c_ports_t port) {
 
 // The controller sends START on the first command and a RESTART where the
 // direction turns, then STOP after the command flagged with it.
-static void i2c_txn_start(const i2c_bus_device_t *bus, i2c_txn_mode_t mode, const uint8_t reg, uint8_t *data, const uint32_t size) {
+static void i2c_txn_start(const i2c_bus_device_t *bus, i2c_txn_mode_t mode, i2c_txn_status_t status, const uint8_t reg, uint8_t *data, const uint32_t size) {
   i2c_wait_idle(bus);
 
   i2c_txn_t *txn = &i2c_dev[bus->port].txn;
   txn->address = bus->address;
   txn->mode = mode;
-  txn->status = TXN_REG;
+  txn->status = status;
   txn->reg = reg;
   txn->data = data;
   txn->size = size;
@@ -67,18 +67,27 @@ static void i2c_txn_start(const i2c_bus_device_t *bus, i2c_txn_mode_t mode, cons
 }
 
 void i2c_write_reg_bytes(const i2c_bus_device_t *bus, const uint8_t reg, const uint8_t *data, const uint32_t size) {
-  i2c_txn_start(bus, MODE_WRITE, reg, (uint8_t *)data, size);
+  i2c_txn_start(bus, MODE_WRITE, TXN_REG, reg, (uint8_t *)data, size);
 }
 
 void i2c_read_reg_bytes(const i2c_bus_device_t *bus, const uint8_t reg, uint8_t *data, const uint32_t size) {
-  i2c_txn_start(bus, MODE_READ, reg, data, size);
+  i2c_txn_start(bus, MODE_READ, TXN_REG, reg, data, size);
 }
 
+void i2c_read_bytes(const i2c_bus_device_t *bus, uint8_t *data, const uint32_t size) {
+  // Starts in the data phase, as the read half of a register read.
+  i2c_txn_start(bus, MODE_READ, TXN_DATA, 0, data, size);
+}
+
+// A transaction starts with an empty FIFO, so the register byte and the first
+// read command are queued in the same fill.
 static void i2c_fill_tx(i2c_txn_t *txn, i2c_hw_t *hw) {
+  bool after_reg = false;
   while (hw->txflr < I2C_FIFO_DEPTH) {
     if (txn->status == TXN_REG) {
       hw->data_cmd = txn->reg | (txn->size == 0 ? I2C_IC_DATA_CMD_STOP_BITS : 0);
       txn->status = TXN_DATA;
+      after_reg = true;
       continue;
     }
     if (txn->offset == txn->size) {
@@ -86,11 +95,13 @@ static void i2c_fill_tx(i2c_txn_t *txn, i2c_hw_t *hw) {
       return;
     }
 
-    const bool first = txn->offset == 0;
+    // The direction turns after the register byte; a read without one starts
+    // with a plain START.
+    const bool restart = after_reg && txn->offset == 0;
     const bool last = txn->offset + 1 == txn->size;
     uint32_t cmd = last ? I2C_IC_DATA_CMD_STOP_BITS : 0;
     if (txn->mode == MODE_READ)
-      cmd |= I2C_IC_DATA_CMD_CMD_BITS | (first ? I2C_IC_DATA_CMD_RESTART_BITS : 0);
+      cmd |= I2C_IC_DATA_CMD_CMD_BITS | (restart ? I2C_IC_DATA_CMD_RESTART_BITS : 0);
     else
       cmd |= txn->data[txn->offset];
     hw->data_cmd = cmd;

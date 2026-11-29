@@ -319,7 +319,7 @@ COLD_CODE static void set_quic(quic_t *quic, cbor_value_t *dec) {
 
     flash_save();
 #ifdef VEHICLE_WING
-    wing_save_cancel(WING_SAVE_CRUISE_SPEED);
+    wing_save_cancel(WING_SAVE_CRUISE_SPEED | WING_SAVE_PITOT_SCALE | WING_SAVE_PITOT_ZERO);
     wing_airspeed_mark_saved();
 #endif
 
@@ -781,6 +781,55 @@ COLD_CODE static void process_mission(quic_t *quic, cbor_value_t *dec) {
   quic_send(quic, QUIC_CMD_MISSION, QUIC_FLAG_NONE, encode_buffer, cbor_encoder_len(&enc));
 }
 
+COLD_CODE static void process_airspeed(quic_t *quic, cbor_value_t *dec) {
+  cbor_result_t res = CBOR_OK;
+
+  cbor_value_t enc;
+  cbor_encoder_init(&enc, encode_buffer, ENCODE_BUFFER_SIZE);
+
+  quic_airspeed_command cmd;
+  res = cbor_decode_member(dec, &cmd, cbor_decode_uint8_t);
+  check_cbor_error(QUIC_CMD_AIRSPEED);
+
+  switch (cmd) {
+  case QUIC_AIRSPEED_ZERO_GET:
+    break;
+  case QUIC_AIRSPEED_ZERO_MEASURE:
+    if (flags.arm_state) {
+      quic_errorf(QUIC_CMD_AIRSPEED, "ARMED");
+      return;
+    }
+    if (target_info.airspeed_id == AIRSPEED_SENSOR_NONE) {
+      quic_errorf(QUIC_CMD_AIRSPEED, "NO AIRSPEED SENSOR");
+      return;
+    }
+    // The driver measures the zero again at the next still window and wing
+    // control stores it.
+    flash_storage.airspeed_zero_sensor = AIRSPEED_SENSOR_NONE;
+    break;
+  default:
+    quic_errorf(QUIC_CMD_AIRSPEED, "INVALID CMD %d", cmd);
+    return;
+  }
+
+  // Every command replies with the stored zero; sensor is none until one is measured.
+  const float zero = flash_storage.airspeed_zero / AIRSPEED_ZERO_SCALE;
+  res = cbor_encode_map_indefinite(&enc);
+  check_cbor_error(QUIC_CMD_AIRSPEED);
+  res = cbor_encode_str(&enc, "sensor");
+  check_cbor_error(QUIC_CMD_AIRSPEED);
+  res = cbor_encode_uint8_t(&enc, &flash_storage.airspeed_zero_sensor);
+  check_cbor_error(QUIC_CMD_AIRSPEED);
+  res = cbor_encode_str(&enc, "zero");
+  check_cbor_error(QUIC_CMD_AIRSPEED);
+  res = cbor_encode_float(&enc, &zero);
+  check_cbor_error(QUIC_CMD_AIRSPEED);
+  res = cbor_encode_end_indefinite(&enc);
+  check_cbor_error(QUIC_CMD_AIRSPEED);
+
+  quic_send(quic, QUIC_CMD_AIRSPEED, QUIC_FLAG_NONE, encode_buffer, cbor_encoder_len(&enc));
+}
+
 COLD_CODE bool quic_process(quic_t *quic, uint8_t *data, uint32_t size, bool fault_mode) {
   if (size < 4) {
     return false;
@@ -869,6 +918,9 @@ COLD_CODE bool quic_process(quic_t *quic, uint8_t *data, uint32_t size, bool fau
     }
     stick_wizard_start(true);
     quic_send(quic, QUIC_CMD_CAL_STICKS, QUIC_FLAG_NONE, NULL, 0);
+    break;
+  case QUIC_CMD_AIRSPEED:
+    process_airspeed(quic, &dec);
     break;
   case QUIC_CMD_SERIAL:
     if (fault_mode) {

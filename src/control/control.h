@@ -177,6 +177,8 @@ typedef struct {
   uint8_t guided_ready : 1;    // the pilot grants guided flight: ground station commands are accepted
   uint8_t mission_engaged : 1; // navigation flies the mission, its end action or a return the mission switch ends
   uint8_t wind_valid : 1;      // state.wind_speed is estimated: a wing has turned enough in flight to show it; owned by wing control
+  uint8_t pitot_zero_mismatch : 1; // disarmed, the airspeed sensor's still reading is away from flash_storage.airspeed_zero: wind into the tube, or the stored zero no longer fits; owned by wing control
+  uint8_t pitot_valid : 1;     // state.pitot_airspeed is from a sensor sample at most AIRSPEED_STALE_MS old; owned by wing control
 
   // Separate bytes prevent IO flag writes from overwriting Flight's bitfields.
   uint8_t failsafe_signal_lost; // RX reports loss; Flight also enforces timeout.
@@ -358,7 +360,8 @@ typedef struct {
   wing_launch_state_t wing_launch_state;
   wing_autotrim_state_t wing_autotrim_state;
   wing_nav_state_t wing_nav_state; // owned by wing navigation
-  float airspeed;              // m/s true airspeed: GPS velocity less the wind while flags.wind_valid, else modelled from throttle and climb; zero on the ground, the cruise speed through autolaunch. Owned by wing control.
+  float pitot_airspeed;        // m/s the airspeed sensor measures, scaled by the learned profile.wing.airspeed_scale; on the ground too, zero unless flags.pitot_valid. Owned by wing control.
+  float airspeed;              // m/s true airspeed: state.pitot_airspeed while profile.wing.airspeed_use is set and it has agreed with the wind airspeed in this flight, else GPS velocity less the wind while flags.wind_valid, else modelled from throttle and climb; zero on the ground, the cruise speed through autolaunch. Owned by wing control.
   vec2_t wind_speed;           // m/s north and east the air moves over the ground; the latest estimate, current while flags.wind_valid. Owned by wing control.
 } control_state_t;
 
@@ -461,6 +464,7 @@ typedef struct {
   MEMBER(wing_launch_state, uint8_t)                   \
   MEMBER(wing_autotrim_state, uint8_t)                 \
   MEMBER(wing_nav_state, uint8_t)                      \
+  MEMBER(pitot_airspeed, float)                        \
   MEMBER(airspeed, float)                              \
   MEMBER(wind_speed, vec2_t)                           \
   END_STRUCT()

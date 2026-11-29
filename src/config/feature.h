@@ -19,6 +19,9 @@
 #define USE_SDCARD
 #define USE_DATA_FLASH
 #define USE_I2C
+#ifdef VEHICLE_WING
+#define USE_AIRSPEED
+#endif
 
 #define USE_VTX
 #define USE_DIGITAL_VTX

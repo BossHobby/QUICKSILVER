@@ -21,6 +21,8 @@
 //         osd: add QUIC_VAL_OSD_SCREEN with the video system, link and canvas size.
 //         info: add uid, a stable 64-bit chip id as 8 big-endian bytes.
 //         info: add baro_id, the barometer detected at boot.
+//         info: add airspeed_id, the airspeed sensor detected for the selected type.
+//         airspeed: add QUIC_CMD_AIRSPEED to read the board's stored sensor zero or measure it again.
 // 0.2.9 (30cde6a5e): profile: move bind and vtx settings into profile.
 // 0.2.8 (fab52980): rx: add CRSF bind command.
 // 0.2.7 (399b96c5): blackbox: harden logging and transfer handling.
@@ -48,6 +50,7 @@ typedef enum {
   QUIC_CMD_OSD,
   QUIC_CMD_RX,
   QUIC_CMD_MISSION,
+  QUIC_CMD_AIRSPEED,
 } __attribute__((__packed__)) quic_command;
 
 typedef enum {
@@ -84,6 +87,11 @@ typedef enum {
   QUIC_MISSION_SET,
   QUIC_MISSION_CLEAR,
 } __attribute__((__packed__)) quic_mission_command;
+
+typedef enum {
+  QUIC_AIRSPEED_ZERO_GET,
+  QUIC_AIRSPEED_ZERO_MEASURE,
+} __attribute__((__packed__)) quic_airspeed_command;
 
 typedef enum {
   QUIC_FLAG_NONE,

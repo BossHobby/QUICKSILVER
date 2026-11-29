@@ -85,6 +85,27 @@ void i2c_read_reg_bytes(const i2c_bus_device_t *bus, const uint8_t reg, uint8_t 
   i2c_interrupt_enable(def->channel, I2C_ERR_INT | I2C_TDC_INT | I2C_STOP_INT | I2C_ACKFIAL_INT | I2C_TD_INT | I2C_RD_INT, TRUE);
 }
 
+void i2c_read_bytes(const i2c_bus_device_t *bus, uint8_t *data, const uint32_t size) {
+  i2c_wait_idle(bus);
+
+  // Starts in the data phase, as the read half of a register read.
+  i2c_txn_t *txn = &i2c_dev[bus->port].txn;
+  txn->address = bus->address;
+  txn->mode = MODE_READ;
+  txn->status = TXN_DATA;
+  txn->reg = 0;
+  txn->data = data;
+  txn->size = size;
+  txn->offset = 0;
+  txn->start_us = time_micros();
+
+  const i2c_port_def_t *def = &i2c_port_defs[bus->port];
+  while (i2c_flag_get(def->channel, I2C_BUSYF_FLAG) != RESET)
+    ;
+  i2c_transmit_set(def->channel, bus->address << 1, size, I2C_SOFT_STOP_MODE, I2C_GEN_START_READ);
+  i2c_interrupt_enable(def->channel, I2C_ERR_INT | I2C_STOP_INT | I2C_ACKFIAL_INT | I2C_RD_INT, TRUE);
+}
+
 static void i2c_irq_handler(const i2c_ports_t port) {
   i2c_txn_t *txn = &i2c_dev[port].txn;
   const i2c_port_def_t *def = &i2c_port_defs[port];

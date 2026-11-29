@@ -123,6 +123,13 @@ typedef enum {
   OSD_TEMP_CPU,
 } osd_temp_option_t;
 
+// OSD_WING_AIRSPEED: the airspeed the wing flies on, or the airspeed sensor's
+// own reading, on the ground too, to compare with it.
+typedef enum {
+  OSD_AIRSPEED_FLOWN,
+  OSD_AIRSPEED_PITOT,
+} osd_airspeed_option_t;
+
 // Clamp at draw time so a smaller canvas never rewrites the stored layout.
 #define pos_x(el) MIN((uint32_t)(osd_is_hd() ? el->pos_hd_x : el->pos_sd_x), (uint32_t)(osd_screen.cols - 1))
 #define pos_y(el) MIN((uint32_t)(osd_is_hd() ? el->pos_hd_y : el->pos_sd_y), (uint32_t)(osd_layout_rows() - 1))
