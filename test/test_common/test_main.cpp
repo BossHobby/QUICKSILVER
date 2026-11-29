@@ -85,6 +85,7 @@ extern void test_blackbox_attitude_yaw_crosses_south(void);
 extern void test_blackbox_gps_fix_records_navigation_status(void);
 extern void test_blackbox_full_frame_fits_device_buffer(void);
 extern void test_blackbox_rx_link_records_crsf_statistics(void);
+extern void test_blackbox_battery_and_velocity_follow_rx_link(void);
 extern void test_flash_streams_without_startup_erase_and_commits_at_stop();
 extern void test_flash_flushes_last_page_at_capacity();
 extern void test_blackbox_captures_before_delayed_encoding();
@@ -556,6 +557,7 @@ int main(int argc, char **argv) {
   RUN_TEST(test_blackbox_gps_fix_records_navigation_status);
   RUN_TEST(test_blackbox_full_frame_fits_device_buffer);
   RUN_TEST(test_blackbox_rx_link_records_crsf_statistics);
+  RUN_TEST(test_blackbox_battery_and_velocity_follow_rx_link);
   RUN_TEST(test_flash_streams_without_startup_erase_and_commits_at_stop);
   RUN_TEST(test_flash_flushes_last_page_at_capacity);
   RUN_TEST(test_blackbox_captures_before_delayed_encoding);
