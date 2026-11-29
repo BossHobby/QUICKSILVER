@@ -26,7 +26,10 @@
 #define ICON_ALTITUDE 0x7f
 #define ICON_METERS 0xc
 #define ICON_KILOMETERS 0x7d
+#define ICON_FEET 0xf
+#define ICON_MILES 0x7e
 #define ICON_CELSIUS 0xe
+#define ICON_FAHRENHEIT 0xd
 #define ICON_THROTTLE 0x4
 #define ICON_VOLT 0x6
 #define ICON_MAH 0x7
@@ -41,7 +44,9 @@
 #define ICON_SAT_L 0x1E
 #define ICON_SAT_R 0x1F
 #define ICON_KPH 0x9E
+#define ICON_MPH 0x9D
 #define ICON_MPS 0x9F
+#define ICON_FTPS 0x99
 
 #define ROVER_ROLLOVER_WARNING_DEGREES 45
 #define ICON_ARROW_SOUTH 0x60
@@ -52,6 +57,10 @@
 #define OSD_RENDER_PERIOD_US 33333
 
 static constexpr float RSSI_FILTER_HZ = 0.5f;
+static constexpr float FEET_PER_METER = 3.28084f;
+static constexpr float METERS_PER_MILE = 1609.344f;
+static constexpr float KPH_PER_MPS = 3.6f;
+static constexpr float MPH_PER_MPS = 2.23694f;
 
 static uint32_t last_render_time;
 static filter_t<> rssi_filter;
@@ -111,9 +120,8 @@ osd_state_t osd_state = {
 static const char *osd_element_labels[] = {
     "CALLSIGN",
     "CELL COUNT",
-    "FUELGAUGE VOLTS",
-    "FILTERED VOLTS",
-    "GYRO TEMP",
+    "VOLTS",
+    "TEMP",
     "FLIGHT MODE",
     "RSSI",
     "STOPWATCH",
@@ -696,25 +704,96 @@ static void print_heading(float heading_deg) {
   osd_write_char(ICON_ARROW_SOUTH + (24 - direction) % 16);
 }
 
+static bool osd_imperial() {
+  return profile.osd.units == OSD_UNITS_IMPERIAL;
+}
+
 char *osd_format_distance(char *text, float distance) {
-  if (distance >= 999.5f && distance < 9950.0f) {
-    // Tenths of a kilometer, 1.0 to 9.9.
-    const uint32_t tenths = (uint32_t)(distance / 100.0f + 0.5f);
+  const bool imperial = osd_imperial();
+  const float small = distance * (imperial ? FEET_PER_METER : 1.0f);
+  const float large = distance / (imperial ? METERS_PER_MILE : 1000.0f);
+  if (small >= 999.5f && large < 9.95f) {
+    // Tenths of a kilometer or mile up to 9.9.
+    const uint32_t tenths = (uint32_t)(large * 10.0f + 0.5f);
     *text++ = '0' + tenths / 10;
     *text++ = '.';
     *text++ = '0' + tenths % 10;
-    *text++ = ICON_KILOMETERS;
+    *text++ = imperial ? ICON_MILES : ICON_KILOMETERS;
     return text;
   }
-  // Whole meters below a kilometer, whole kilometers from 10, right-aligned
-  // so the label does not shift as the distance changes.
-  const bool kilometers = distance >= 999.5f;
-  const uint32_t value = (uint32_t)constrain((kilometers ? distance / 1000.0f : distance) + 0.5f, 0.0f, 999.0f);
+  // Whole meters or feet up to 999, whole kilometers or miles from 10,
+  // right-aligned so the label does not shift as the distance changes.
+  const bool far = small >= 999.5f;
+  const uint32_t value = (uint32_t)constrain((far ? large : small) + 0.5f, 0.0f, 999.0f);
   *text++ = value >= 100 ? '0' + value / 100 : ' ';
   *text++ = value >= 10 ? '0' + value / 10 % 10 : ' ';
   *text++ = '0' + value % 10;
-  *text++ = kilometers ? ICON_KILOMETERS : ICON_METERS;
+  if (far)
+    *text++ = imperial ? ICON_MILES : ICON_KILOMETERS;
+  else
+    *text++ = imperial ? ICON_FEET : ICON_METERS;
   return text;
+}
+
+static void print_osd_volts(const osd_element_t *el) {
+  float volts = state.vbat_cell_avg;
+  switch (el->option) {
+  case OSD_VOLTS_CELL_COMPENSATED:
+    volts = state.vbat_compensated_cell_avg;
+    break;
+  case OSD_VOLTS_PACK:
+    volts = state.vbat_filtered;
+    break;
+  case OSD_VOLTS_PACK_COMPENSATED:
+    volts = state.vbat_compensated;
+    break;
+  }
+  const bool compensated = el->option == OSD_VOLTS_CELL_COMPENSATED || el->option == OSD_VOLTS_PACK_COMPENSATED;
+  osd_write_float(volts, 4, 1);
+  osd_write_char(compensated ? ICON_GAUGE : ICON_VOLT);
+}
+
+static void print_osd_temp(const osd_element_t *el) {
+  const float celsius = el->option == OSD_TEMP_CPU ? state.cpu_temp : state.gyro_temp;
+  if (osd_imperial()) {
+    osd_write_int(lrintf(celsius * 1.8f + 32.0f), 4);
+    osd_write_char(ICON_FAHRENHEIT);
+  } else {
+    osd_write_int(lrintf(celsius), 4);
+    osd_write_char(ICON_CELSIUS);
+  }
+}
+
+// Meters with one decimal, or kilometers from 1000 m; whole feet, or miles
+// from one mile.
+static void print_osd_length(float meters) {
+  if (osd_imperial()) {
+    if (fabsf(meters) >= METERS_PER_MILE) {
+      osd_write_float(meters / METERS_PER_MILE, 5, 1);
+      osd_write_char(ICON_MILES);
+    } else {
+      osd_write_int(lrintf(meters * FEET_PER_METER), 5);
+      osd_write_char(ICON_FEET);
+    }
+    return;
+  }
+  if (fabsf(meters) >= 1000.0f) {
+    osd_write_float(meters / 1000.0f, 5, 1);
+    osd_write_char(ICON_KILOMETERS);
+  } else {
+    osd_write_float(meters, 5, 1);
+    osd_write_char(ICON_METERS);
+  }
+}
+
+static uint8_t osd_speed_icon() {
+  return osd_imperial() ? ICON_MPH : ICON_KPH;
+}
+
+// Whole km/h or mph.
+static void print_osd_speed(float speed, uint8_t width) {
+  osd_write_int((int32_t)(speed * (osd_imperial() ? MPH_PER_MPS : KPH_PER_MPS)), width);
+  osd_write_char(osd_speed_icon());
 }
 
 void osd_init() {
@@ -751,24 +830,15 @@ static void osd_display_regular() {
       break;
     }
 
-    case OSD_FUELGAUGE_VOLTS: {
+    case OSD_VOLTS: {
       osd_start_el(el);
-      osd_write_float(state.vbat_compensated_cell_avg, 4, 1);
-      osd_write_char(ICON_GAUGE);
+      print_osd_volts(el);
       break;
     }
 
-    case OSD_FILTERED_VOLTS: {
+    case OSD_TEMP: {
       osd_start_el(el);
-      osd_write_float(state.vbat_cell_avg, 4, 1);
-      osd_write_char(ICON_VOLT);
-      break;
-    }
-
-    case OSD_GYRO_TEMP: {
-      osd_start_el(el);
-      osd_write_int(state.gyro_temp, 4);
-      osd_write_char(ICON_CELSIUS);
+      print_osd_temp(el);
       break;
     }
 
@@ -847,8 +917,7 @@ static void osd_display_regular() {
       // Same field as airspeed and wind so the three stack.
       osd_start_el(el);
       osd_write_char(ICON_GAUGE);
-      osd_write_int((uint32_t)(state.gps_speed * 3.6f), 4);
-      osd_write_char(ICON_KPH);
+      print_osd_speed(state.gps_speed, 4);
       break;
     }
 
@@ -875,13 +944,7 @@ static void osd_display_regular() {
     case OSD_ALTITUDE: {
       osd_start_el(el);
       osd_write_char(ICON_ALTITUDE);
-      if (state.altitude > 1000.f) {
-        osd_write_float(state.altitude / 1000.f, 5, 1);
-        osd_write_char(ICON_KILOMETERS);
-      } else {
-        osd_write_float(state.altitude, 5, 1);
-        osd_write_char(ICON_METERS);
-      }
+      print_osd_length(state.altitude);
       break;
     }
 
@@ -899,13 +962,7 @@ static void osd_display_regular() {
       } else {
         print_heading(state.home_bearing - state.heading);
       }
-      if (state.home_distance >= 1000.f) {
-        osd_write_float(state.home_distance / 1000.f, 5, 1);
-        osd_write_char(ICON_KILOMETERS);
-      } else {
-        osd_write_float(state.home_distance, 5, 1);
-        osd_write_char(ICON_METERS);
-      }
+      print_osd_length(state.home_distance);
       break;
     }
 
@@ -913,8 +970,13 @@ static void osd_display_regular() {
       // The arrow carries the direction.
       osd_start_el(el);
       osd_write_char(state.velocity.up < 0.0f ? ICON_DOWN : ICON_UP);
-      osd_write_float(fabsf(state.velocity.up), 5, 1);
-      osd_write_char(ICON_MPS);
+      if (osd_imperial()) {
+        osd_write_float(fabsf(state.velocity.up) * FEET_PER_METER, 5, 1);
+        osd_write_char(ICON_FTPS);
+      } else {
+        osd_write_float(fabsf(state.velocity.up), 5, 1);
+        osd_write_char(ICON_MPS);
+      }
       break;
     }
 
@@ -924,8 +986,7 @@ static void osd_display_regular() {
       osd_start_el(el);
       osd_write_char(ICON_GAUGE);
       osd_write_char('A');
-      osd_write_int((uint32_t)(state.airspeed * 3.6f), 3);
-      osd_write_char(ICON_KPH);
+      print_osd_speed(state.airspeed, 3);
 #endif
       break;
     }
@@ -936,12 +997,11 @@ static void osd_display_regular() {
       osd_start_el(el);
       if (!flags.wind_valid) {
         osd_write_str("   --");
-        osd_write_char(ICON_KPH);
+        osd_write_char(osd_speed_icon());
         break;
       }
       print_heading(atan2approx_rad(state.wind_speed.east, state.wind_speed.north) * RADTODEG - state.heading);
-      osd_write_int((uint32_t)(vec2_magnitude(state.wind_speed) * 3.6f), 4);
-      osd_write_char(ICON_KPH);
+      print_osd_speed(vec2_magnitude(state.wind_speed), 4);
 #endif
       break;
     }

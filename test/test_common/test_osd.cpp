@@ -162,8 +162,8 @@ void test_osd_render_completes_before_transfer() {
   const auto saved_osd = profile.osd;
   for (auto &p : profile.osd.profiles) {
     memset(p.elements, 0, sizeof(p.elements));
-    p.elements[OSD_CALLSIGN] = ENCODE_OSD_ELEMENT(1, 0, 0, 0, 0, 0);
-    p.elements[OSD_CELL_COUNT] = ENCODE_OSD_ELEMENT(1, 0, 0, 1, 0, 1);
+    p.elements[OSD_CALLSIGN] = ENCODE_OSD_ELEMENT(1, 0, 0, 0, 0, 0, 0);
+    p.elements[OSD_CELL_COUNT] = ENCODE_OSD_ELEMENT(1, 0, 0, 1, 0, 1, 0);
     strcpy((char *)p.callsign, "TEST");
   }
   osd_device_init();
@@ -447,7 +447,7 @@ void test_osd_renders_latest_telemetry() {
   state = {};
   for (auto &p : profile.osd.profiles) {
     memset(p.elements, 0, sizeof(p.elements));
-    p.elements[OSD_CELL_COUNT] = ENCODE_OSD_ELEMENT(1, 0, 0, 0, 0, 0);
+    p.elements[OSD_CELL_COUNT] = ENCODE_OSD_ELEMENT(1, 0, 0, 0, 0, 0, 0);
   }
   osd_device_init();
   osd_clear();
@@ -490,8 +490,8 @@ void test_osd_rx_link_shows_rssi_dbm_and_snr() {
   state = {};
   for (auto &p : profile.osd.profiles) {
     memset(p.elements, 0, sizeof(p.elements));
-    p.elements[OSD_RSSI_DBM] = ENCODE_OSD_ELEMENT(1, 0, 0, 0, 0, 0);
-    p.elements[OSD_SNR] = ENCODE_OSD_ELEMENT(1, 0, 10, 0, 10, 0);
+    p.elements[OSD_RSSI_DBM] = ENCODE_OSD_ELEMENT(1, 0, 0, 0, 0, 0, 0);
+    p.elements[OSD_SNR] = ENCODE_OSD_ELEMENT(1, 0, 10, 0, 10, 0, 0);
   }
   osd_device_init();
   osd_clear();
@@ -525,12 +525,109 @@ void test_osd_rx_link_shows_rssi_dbm_and_snr() {
   osd_display_reset();
 }
 
+void test_osd_element_options_and_units() {
+  const auto saved_osd = profile.osd;
+  const auto saved_state = state;
+  const auto saved_flags = flags;
+  flags = {};
+  state = {};
+  state.lipo_cell_count = 4;
+  state.vbat_filtered = 15.2f;
+  state.vbat_cell_avg = 3.8f;
+  state.vbat_compensated = 16.4f;
+  state.vbat_compensated_cell_avg = 4.1f;
+  osd_device_init();
+  osd_clear();
+  osd_display_reset();
+  simulator_osd_test_reset(false);
+
+  const auto show = [](osd_elements_t element, uint32_t option) {
+    for (auto &p : profile.osd.profiles) {
+      memset(p.elements, 0, sizeof(p.elements));
+      p.elements[element] = ENCODE_OSD_ELEMENT(1, 0, 0, 0, 0, 0, option);
+    }
+    osd_clear();
+  };
+  char row[8];
+
+  // Filtered per-cell voltage is the default.
+  show(OSD_VOLTS, OSD_VOLTS_CELL);
+  render_rx_link_row(row, 6);
+  TEST_ASSERT_EQUAL_STRING(" 3.8\x06", row);
+  show(OSD_VOLTS, OSD_VOLTS_CELL_COMPENSATED);
+  render_rx_link_row(row, 6);
+  TEST_ASSERT_EQUAL_STRING(" 4.1\x70", row);
+  show(OSD_VOLTS, OSD_VOLTS_PACK);
+  render_rx_link_row(row, 6);
+  TEST_ASSERT_EQUAL_STRING("15.2\x06", row);
+  show(OSD_VOLTS, OSD_VOLTS_PACK_COMPENSATED);
+  render_rx_link_row(row, 6);
+  TEST_ASSERT_EQUAL_STRING("16.4\x70", row);
+
+  state.gyro_temp = 40.0f;
+  state.cpu_temp = 55.0f;
+  show(OSD_TEMP, OSD_TEMP_GYRO);
+  render_rx_link_row(row, 6);
+  TEST_ASSERT_EQUAL_STRING("  40\x0e", row);
+  show(OSD_TEMP, OSD_TEMP_CPU);
+  render_rx_link_row(row, 6);
+  TEST_ASSERT_EQUAL_STRING("  55\x0e", row);
+
+  state.altitude = 12.3f;
+  show(OSD_ALTITUDE, 0);
+  render_rx_link_row(row, 8);
+  TEST_ASSERT_EQUAL_STRING("\x7f 12.3\x0c", row);
+  // Past a kilometer the larger unit takes over.
+  state.altitude = 2000.0f;
+  render_rx_link_row(row, 8);
+  TEST_ASSERT_EQUAL_STRING("\x7f  2.0\x7d", row);
+
+  // Imperial units apply to every element and to status distances.
+  profile.osd.units = OSD_UNITS_IMPERIAL;
+  render_rx_link_row(row, 8);
+  TEST_ASSERT_EQUAL_STRING("\x7f  1.2\x7e", row);
+  state.altitude = 12.3f;
+  render_rx_link_row(row, 8);
+  TEST_ASSERT_EQUAL_STRING("\x7f   40\x0f", row);
+
+  show(OSD_TEMP, OSD_TEMP_GYRO);
+  render_rx_link_row(row, 6);
+  TEST_ASSERT_EQUAL_STRING(" 104\x0d", row);
+
+  state.gps_speed = 10.0f;
+  show(OSD_GPS_SPEED, 0);
+  render_rx_link_row(row, 7);
+  TEST_ASSERT_EQUAL_STRING("\x70  22\x9d", row);
+  profile.osd.units = OSD_UNITS_METRIC;
+  render_rx_link_row(row, 7);
+  TEST_ASSERT_EQUAL_STRING("\x70  36\x9e", row);
+
+  char distance[5] = {};
+  osd_format_distance(distance, 250.0f);
+  TEST_ASSERT_EQUAL_STRING("250\x0c", distance);
+  osd_format_distance(distance, 1500.0f);
+  TEST_ASSERT_EQUAL_STRING("1.5\x7d", distance);
+  profile.osd.units = OSD_UNITS_IMPERIAL;
+  osd_format_distance(distance, 250.0f);
+  TEST_ASSERT_EQUAL_STRING("820\x0f", distance);
+  osd_format_distance(distance, 1500.0f);
+  TEST_ASSERT_EQUAL_STRING("0.9\x7e", distance);
+  osd_format_distance(distance, 20000.0f);
+  TEST_ASSERT_EQUAL_STRING(" 12\x7e", distance);
+
+  state = saved_state;
+  flags = saved_flags;
+  profile.osd = saved_osd;
+  osd_clear();
+  osd_display_reset();
+}
+
 static void osd_test_flight(void *) {
   flags = {};
   state = {};
   for (auto &p : profile.osd.profiles) {
     memset(p.elements, 0, sizeof(p.elements));
-    p.elements[OSD_CELL_COUNT] = ENCODE_OSD_ELEMENT(1, 0, 0, 0, 0, 0);
+    p.elements[OSD_CELL_COUNT] = ENCODE_OSD_ELEMENT(1, 0, 0, 0, 0, 0, 0);
   }
   state.lipo_cell_count = 4;
   profile_mutex_init();
