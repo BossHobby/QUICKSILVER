@@ -40,6 +40,7 @@
 //            port or a CRSF receiver sharing the smart audio port.
 //        motor: drop torque_boost and throttle_boost.
 //        pid: drop stick_profile and stick_rates; multirotor kff is the setpoint feedforward.
+//        osd: add the last detected screen canvas.
 // 0.2.7 (20e42bd6): profile: bump version for watts osd element.
 // 0.2.6 (0101bd67): profile: bump version for throttle curve.
 // 0.2.5 (c9dec9f1): add osd profiles.
@@ -473,14 +474,31 @@ typedef struct {
   ARRAY_MEMBER(elements, OSD_NUMBER_ELEMENTS, uint32_t) \
   END_STRUCT()
 
+// The screen the configurator last saw connected, kept so it can lay out
+// the OSD without a camera or goggles: 30x16 PAL, 30x13 NTSC or the goggle's
+// DisplayPort canvas. Zero until one is seen. Firmware does not read it: the
+// live screen always wins, and DJI goggles never announce their canvas.
+typedef struct {
+  uint8_t cols;
+  uint8_t rows;
+} profile_osd_canvas_t;
+
+#define OSD_CANVAS_MEMBERS             \
+  START_STRUCT(profile_osd_canvas_t)   \
+  MEMBER(cols, uint8_t)                \
+  MEMBER(rows, uint8_t)                \
+  END_STRUCT()
+
 typedef struct {
   uint8_t guac_mode;
+  profile_osd_canvas_t canvas;
   profile_osd_profile_t profiles[OSD_PROFILE_MAX];
 } profile_osd_t;
 
 #define OSD_MEMBERS                                              \
   START_STRUCT(profile_osd_t)                                    \
   MEMBER(guac_mode, uint8_t)                                     \
+  MEMBER(canvas, profile_osd_canvas_t)                           \
   ARRAY_MEMBER(profiles, OSD_PROFILE_MAX, profile_osd_profile_t) \
   END_STRUCT()
 

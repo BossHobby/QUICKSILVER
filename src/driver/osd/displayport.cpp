@@ -76,11 +76,6 @@ static uint8_t msp_options[2] = {0, OPTIONS_HD_5320};
 static uint8_t msp_frame[MAX_MSP_FRAME_SIZE];
 
 static void displayport_msp_send(msp_magic_t magic, uint8_t direction, uint16_t cmd, const uint8_t *data, uint16_t len) {
-  if (cmd == MSP_FC_VARIANT) {
-    // we got the first MSP_FC_VARIANT request, consider vtx detected
-    displayport_status.connected = 1;
-  }
-
   if (len > MAX_MSP_FRAME_SIZE - MSP2_HEADER_LEN - 1) {
     return; // Payload too large
   }
@@ -254,6 +249,11 @@ bool displayport_is_ready(TickType_t *wait) {
       had_packet = true;
   }
 
+  // Any valid request means the VTX is polling; not every VTX asks for
+  // MSP_FC_VARIANT, and DJI never announces a canvas.
+  if (had_packet)
+    displayport_status.connected = 1;
+
   static bool was_detected = false;
   if (!was_detected && displayport_status.connected) {
     displayport_push_subcmd(SUBCMD_SET_OPTIONS, msp_options, 2);
@@ -282,8 +282,6 @@ void displayport_set_canvas(uint8_t cols, uint8_t rows) {
   rows = constrain(rows, SD_ROWS_NTSC, HD_ROWS_MAX);
   displayport_status.cols = cols;
   displayport_status.rows = rows;
-  // not every goggle polls MSP_FC_VARIANT first
-  displayport_status.connected = 1;
 
   if (cols == SD_COLS) {
     msp_options[1] = OPTIONS_SD_3016;
