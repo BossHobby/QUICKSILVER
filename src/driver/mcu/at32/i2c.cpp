@@ -1,6 +1,7 @@
 #include "driver/i2c.h"
 
 #include "driver/interrupt.h"
+#include "driver/time.h"
 
 const i2c_port_def_t i2c_port_defs[I2C_PORT_MAX] = {
     {},
@@ -55,6 +56,7 @@ void i2c_write_reg_bytes(const i2c_bus_device_t *bus, const uint8_t reg, const u
   txn->data = (uint8_t *)data;
   txn->size = size;
   txn->offset = 0;
+  txn->start_us = time_micros();
 
   const i2c_port_def_t *def = &i2c_port_defs[bus->port];
   while (i2c_flag_get(def->channel, I2C_BUSYF_FLAG) != RESET)
@@ -74,6 +76,7 @@ void i2c_read_reg_bytes(const i2c_bus_device_t *bus, const uint8_t reg, uint8_t 
   txn->data = (uint8_t *)data;
   txn->size = size;
   txn->offset = 0;
+  txn->start_us = time_micros();
 
   const i2c_port_def_t *def = &i2c_port_defs[bus->port];
   while (i2c_flag_get(def->channel, I2C_BUSYF_FLAG) != RESET)
@@ -87,8 +90,9 @@ static void i2c_irq_handler(const i2c_ports_t port) {
   const i2c_port_def_t *def = &i2c_port_defs[port];
 
   if (i2c_interrupt_flag_get(def->channel, I2C_ACKFAIL_FLAG)) {
-    // Release the bus as the vendor HAL does after a NACK; STOPF completes the transaction.
-    i2c_flag_clear(def->channel, I2C_ACKFAIL_FLAG);
+    // Release the bus as the vendor HAL does after a NACK; STOPF completes
+    // the transaction and reads the flag left set here.
+    i2c_interrupt_enable(def->channel, I2C_ACKFIAL_INT, FALSE);
     i2c_stop_generate(def->channel);
   } else if (i2c_interrupt_flag_get(def->channel, I2C_TDIS_FLAG)) {
     if (txn->status == TXN_REG) {
@@ -109,9 +113,10 @@ static void i2c_irq_handler(const i2c_ports_t port) {
       i2c_stop_generate(def->channel);
     }
   } else if (i2c_interrupt_flag_get(def->channel, I2C_STOPF_FLAG)) {
-    i2c_flag_clear(def->channel, I2C_STOPF_FLAG | I2C_TDC_FLAG | I2C_TDIS_FLAG | I2C_RDBF_FLAG);
+    const bool nack = i2c_flag_get(def->channel, I2C_ACKFAIL_FLAG) != RESET;
+    i2c_flag_clear(def->channel, I2C_ACKFAIL_FLAG | I2C_STOPF_FLAG | I2C_TDC_FLAG | I2C_TDIS_FLAG | I2C_RDBF_FLAG);
     i2c_interrupt_enable(def->channel, I2C_ERR_INT | I2C_TDC_INT | I2C_STOP_INT | I2C_ACKFIAL_INT | I2C_TD_INT | I2C_RD_INT, FALSE);
-    txn->status = TXN_IDLE;
+    txn->status = nack ? TXN_FAILED : TXN_IDLE;
     i2c_notify_from_isr();
   }
 }
@@ -123,7 +128,7 @@ static void i2c_err_irq_handler(const i2c_ports_t port) {
   // The peripheral releases the bus on bus error or lost arbitration.
   i2c_flag_clear(def->channel, I2C_BUSERR_FLAG | I2C_ARLOST_FLAG | I2C_OUF_FLAG);
   i2c_interrupt_enable(def->channel, I2C_ERR_INT | I2C_TDC_INT | I2C_STOP_INT | I2C_ACKFIAL_INT | I2C_TD_INT | I2C_RD_INT, FALSE);
-  txn->status = TXN_IDLE;
+  txn->status = TXN_FAILED;
   i2c_notify_from_isr();
 }
 

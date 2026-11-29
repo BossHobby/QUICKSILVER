@@ -1,6 +1,7 @@
 #include "driver/i2c.h"
 
 #include "core/tasks.h"
+#include "driver/time.h"
 
 #ifdef USE_I2C
 
@@ -163,9 +164,32 @@ uint32_t i2c_calc_clkctrl(uint32_t pclk_freq, uint32_t i2c_freq_khz, uint32_t df
   return 0; // Shouldn't reach here
 }
 
+bool i2c_txn_failed(const i2c_bus_device_t *bus) {
+  i2c_txn_t *txn = &i2c_dev[bus->port].txn;
+  const i2c_txn_status_t status = txn->status.load(std::memory_order_acquire);
+  if (status == TXN_IDLE || txn->address != bus->address)
+    return false;
+
+  if (status != TXN_FAILED) {
+    if (time_micros() - txn->start_us < I2C_TXN_TIMEOUT_MS * 1000)
+      return false;
+
+    // Clock a slave out of its partial byte, then restart the peripheral from
+    // reset. An interrupt still arriving in between only ends the transaction
+    // early.
+    i2c_unstick(bus->port);
+    i2c_init_pins(bus->port);
+    i2c_device_init(bus->port);
+  }
+  txn->status = TXN_IDLE;
+  return true;
+}
+
 void i2c_wait_idle(const i2c_bus_device_t *bus) {
-  while (!i2c_is_idle(bus))
-    ;
+  while (!i2c_is_idle(bus)) {
+    if (i2c_txn_failed(bus))
+      return;
+  }
 }
 
 void i2c_write_reg(const i2c_bus_device_t *bus, const uint8_t reg, const uint8_t data) {
