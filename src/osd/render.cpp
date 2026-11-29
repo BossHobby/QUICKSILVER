@@ -987,11 +987,20 @@ static void osd_display_regular() {
 
     case OSD_WING_AIRSPEED: {
 #ifdef VEHICLE_WING
-      // Betaflight marks pitot airspeed as its speed glyph followed by A.
+      // Betaflight marks pitot airspeed as its speed glyph followed by A;
+      // the sensor's own reading is marked P.
       osd_start_el(el);
       osd_write_char(ICON_GAUGE);
-      osd_write_char('A');
-      print_osd_speed(state.airspeed, 3);
+      if (el->option != OSD_AIRSPEED_PITOT) {
+        osd_write_char('A');
+        print_osd_speed(state.airspeed, 3);
+      } else if (flags.pitot_valid) {
+        osd_write_char('P');
+        print_osd_speed(state.pitot_airspeed, 3);
+      } else {
+        osd_write_str("P --");
+        osd_write_char(osd_speed_icon());
+      }
 #endif
       break;
     }

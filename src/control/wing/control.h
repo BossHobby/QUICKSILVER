@@ -13,6 +13,8 @@ enum {
   WING_DEBUG_AIRSPEED_MEASURED, // state.airspeed is measured, not the throttle model
   WING_DEBUG_WIND_NORTH,        // estimated wind, cm/s
   WING_DEBUG_WIND_EAST,
+  WING_DEBUG_PITOT_AIRSPEED, // state.pitot_airspeed, cm/s
+  WING_DEBUG_PITOT_TRUST,    // bit 0 the sensor is trusted, bit 1 the wind airspeed is recent, bits 2 and 3 pitot_fault_t
 };
 
 typedef enum {
@@ -25,6 +27,8 @@ typedef enum {
 enum : uint8_t {
   WING_SAVE_AUTOTRIM = 1U << 0,
   WING_SAVE_CRUISE_SPEED = 1U << 1,
+  WING_SAVE_PITOT_SCALE = 1U << 2,
+  WING_SAVE_PITOT_ZERO = 1U << 3, // flash_storage.airspeed_zero
 };
 
 // Turn coordination and the gyro heading rate stop beyond this pitch, where
@@ -35,6 +39,6 @@ void pid_init();
 // Flight: request or cancel a deferred profile save on the USB thread.
 void wing_save_request(uint8_t reason);
 void wing_save_cancel(uint8_t reason);
-// Ground maintenance, run by the USB thread: save autotrim or a learned cruise
-// speed once the wing is disarmed and still.
+// Ground maintenance, run by the USB thread: save autotrim, a learned cruise
+// speed or pitot calibration once the wing is disarmed and still.
 void wing_save_update();

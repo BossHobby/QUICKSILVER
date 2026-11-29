@@ -44,6 +44,8 @@
 //        osd: merge fuelgauge and filtered volts into one volts element and gyro temp into
 //            a temp element; add per-element options for their source and scale.
 //        osd: add metric or imperial units.
+//        wing: add airspeed sensor selection, its use for control and its learned scale.
+//        osd: show the wing pitot airspeed as an airspeed element option.
 // 0.2.7 (20e42bd6): profile: bump version for watts osd element.
 // 0.2.6 (0101bd67): profile: bump version for throttle curve.
 // 0.2.5 (c9dec9f1): add osd profiles.
@@ -628,15 +630,30 @@ typedef struct {
   MEMBER(finish_ms, uint16_t)            \
   END_STRUCT()
 
+// Both sensors answer at I2C address 0x28 with the same frame layout but
+// different pressure ranges, so the user selects the type.
+typedef enum {
+  AIRSPEED_SENSOR_NONE,
+  AIRSPEED_SENSOR_MS4525, // MS4525DO-DS5AI001DP, +/-1 psi
+  AIRSPEED_SENSOR_DLVR,   // DLVR-L10D, +/-10 inH2O
+  AIRSPEED_SENSOR_MAX,
+} airspeed_sensor_t;
+
 typedef struct {
   profile_wing_autolaunch_t autolaunch;
   uint8_t turn_coordination; // Level adds the body rates of a coordinated turn at the current bank
+  uint8_t airspeed_sensor;   // airspeed_sensor_t, probed at boot
+  uint8_t airspeed_use;      // the sensor's airspeed replaces the estimates in state.airspeed; unset, it is displayed and logged only
+  float airspeed_scale;      // multiplies the sensor's pressure; learned in flight from GPS velocity less the wind and saved on disarm
 } profile_wing_t;
 
 #define WING_MEMBERS                            \
   START_STRUCT(profile_wing_t)                  \
   MEMBER(autolaunch, profile_wing_autolaunch_t) \
   MEMBER(turn_coordination, uint8_t)            \
+  MEMBER(airspeed_sensor, uint8_t)              \
+  MEMBER(airspeed_use, uint8_t)                 \
+  MEMBER(airspeed_scale, float)                 \
   END_STRUCT()
 
 #define BLACKBOX_MEMBERS           \
@@ -705,8 +722,8 @@ typedef struct {
   float throttle_hover;
   float throttle_max;
   // Wing navigation parameters
-  float cruise_throttle;    // 0..1 in level flight while navigating; wing PID speed-scaling reference, 0 disables
-  float cruise_speed;       // m/s airspeed at cruise throttle, for wing turn coordination; set by the user, refined from GPS in turns and saved on disarm
+  float cruise_throttle;    // 0..1 in level flight while navigating; reference of the throttle airspeed estimate, 0 disables it
+  float cruise_speed;       // m/s airspeed at cruise throttle, where wing gains are tuned; set by the user, refined from GPS in turns without an airspeed sensor and saved on disarm
   float max_bank_angle;     // degrees
   float loiter_radius;      // meters
   uint8_t loiter_direction; // nav_loiter_direction_t

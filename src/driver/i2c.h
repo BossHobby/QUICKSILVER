@@ -64,9 +64,10 @@ extern const i2c_port_def_t i2c_port_defs[I2C_PORT_MAX];
 
 bool i2c_bus_device_init(const i2c_bus_device_t *bus);
 
-// Wakes the IO worker when a transaction completes in the I2C ISR. Coalesced:
-// only the owning device's update reports I2C_TXN_TIMEOUT_MS while a transfer
-// is in flight; everything else keeps its own deadline.
+// Wakes the IO worker's I2C devices when a transaction completes in the I2C
+// ISR. Coalesced: a device reports I2C_TXN_TIMEOUT_MS while its own transfer,
+// or another device's transfer on a shared port, is in flight; everything
+// else keeps its own deadline.
 void i2c_notify_from_isr();
 
 static inline bool i2c_is_idle(const i2c_bus_device_t *bus) {
@@ -85,5 +86,7 @@ void i2c_write_reg_bytes(const i2c_bus_device_t *bus, const uint8_t reg, const u
 
 uint8_t i2c_read_reg(const i2c_bus_device_t *bus, const uint8_t reg);
 void i2c_read_reg_bytes(const i2c_bus_device_t *bus, const uint8_t reg, uint8_t *data, const uint32_t size);
+// Reads without a register phase, for devices that only stream a data frame.
+void i2c_read_bytes(const i2c_bus_device_t *bus, uint8_t *data, const uint32_t size);
 
 uint32_t i2c_calc_clkctrl(uint32_t pclk_freq, uint32_t i2c_freq_khz, uint32_t dfcoeff);

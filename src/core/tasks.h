@@ -32,6 +32,7 @@ enum thread_id_t {
 enum io_task_t {
   IO_RX,
   IO_BARO,
+  IO_AIRSPEED,
   IO_VTX,
   IO_GPS,
   IO_VBAT,
@@ -45,6 +46,7 @@ enum io_task_t {
 enum io_work_t : uint32_t {
   IO_WORK_RX = 1u << IO_RX,
   IO_WORK_BARO = 1u << IO_BARO,
+  IO_WORK_AIRSPEED = 1u << IO_AIRSPEED,
   IO_WORK_VTX = 1u << IO_VTX,
   IO_WORK_GPS = 1u << IO_GPS,
   IO_WORK_VBAT = 1u << IO_VBAT,

@@ -21,7 +21,15 @@ typedef struct {
   // existed reads as not valid.
   float gyrocal[3];
   uint8_t gyrocal_valid;
+  // Airspeed sensor zero, the first still reading of airspeed_zero_sensor
+  // (airspeed_sensor_t) that later boots are checked against. It belongs to
+  // the board, so profile writes leave it; QUIC_AIRSPEED_ZERO_MEASURE clears
+  // the sensor to measure it again. Both fill what was padding, which a block
+  // saved before them reads as no zero.
+  uint8_t airspeed_zero_sensor;
+  int16_t airspeed_zero; // 1 / AIRSPEED_ZERO_SCALE Pa
 } flash_storage_t;
+static constexpr float AIRSPEED_ZERO_SCALE = 10.0f; // flash_storage.airspeed_zero counts per pascal
 static_assert(FMC_MAGIC_SIZE + sizeof(flash_storage_t) <= FLASH_STORAGE_SIZE, "flash_storage_t exceeds its block");
 
 extern flash_storage_t flash_storage;

@@ -87,7 +87,7 @@ COLD_CODE void wing_save_update() {
   flash_save();
   if (state.wing_autotrim_state == WING_AUTOTRIM_SAVE_PENDING)
     state.wing_autotrim_state = WING_AUTOTRIM_SAVED;
-  // The profile write includes any learned cruise speed.
+  // The profile write includes any learned cruise speed and pitot calibration.
   wing_airspeed_mark_saved();
   save_pending.store(0, std::memory_order_relaxed);
 }

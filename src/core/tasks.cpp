@@ -6,6 +6,7 @@
 
 #include "control/control.h"
 #include "core/failloop.h"
+#include "driver/airspeed/airspeed.h"
 #include "driver/baro/baro.h"
 #include "driver/serial.h"
 #include "driver/usb.h"
@@ -136,6 +137,8 @@ void io_thread(void *) {
       remaining[IO_PINIO] = pinio_update();
     if (pending & IO_WORK_BARO)
       remaining[IO_BARO] = baro_update();
+    if (pending & IO_WORK_AIRSPEED)
+      remaining[IO_AIRSPEED] = airspeed_update();
     if (pending & IO_WORK_VTX)
       remaining[IO_VTX] = vtx_update();
     if (pending & IO_WORK_GPS)

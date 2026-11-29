@@ -14,6 +14,7 @@
 #include "core/failloop.h"
 #include "core/flash.h"
 #include "core/profile.h"
+#include "driver/airspeed/airspeed.h"
 #include "driver/fmc.h"
 #include "driver/motor.h"
 #include "driver/servo.h"
@@ -29,6 +30,7 @@ void setUp() {
   profile = default_profile;
   profile_output_update();
   state = {};
+  flash_storage = {};
   flags = {};
   target = {};
   fault = FAILLOOP_NONE;
@@ -192,12 +194,67 @@ static uint16_t crsf_airspeed_reading() {
   TEST_ASSERT_EQUAL_UINT8(CRSF_FRAMETYPE_AIRSPEED, frame[2]);
   return (uint16_t)(frame[3] << 8 | frame[4]);
 }
-static void test_crsf_airspeed_reports_the_estimate_in_flight() {
+static void test_crsf_airspeed_reports_state_airspeed() {
   TEST_ASSERT_EQUAL_UINT16(0, crsf_airspeed_reading());
 
-  // 0.1 km/h of the airspeed estimate, as on the OSD.
+  // 0.1 km/h, as on the OSD.
   state.airspeed = 12.0f;
   TEST_ASSERT_EQUAL_UINT16(432, crsf_airspeed_reading());
+}
+extern void airspeed_test_sample(float pressure, uint32_t timestamp_ms, float zero = 0.0f, airspeed_zero_t zero_status = AIRSPEED_ZERO_STORED);
+static float dynamic_pressure(float airspeed) {
+  return 0.5f * 1.225f * airspeed * airspeed;
+}
+// Advances time per loop with a 50 Hz sensor sample, as IO publishes them.
+static void fly_pressure(float throttle, float pressure, float seconds) {
+  state.rx_filtered.throttle = throttle / 1.0526316f + 0.05f;
+  const int loops = (int)(seconds / state.looptime);
+  const int sample_loops = MAX((int)(0.02f / state.looptime), 1);
+  for (int i = 0; i < loops; i++) {
+    time_test_advance_us((uint32_t)(state.looptime * 1e6f));
+    if (i % sample_loops == 0)
+      airspeed_test_sample(pressure, time_millis());
+    control();
+  }
+}
+// setUp restarts the clock; a sample stamped at boot stays stale for later tests.
+static void leave_airspeed_sensor_stale() {
+  airspeed_test_sample(0.0f, 0);
+  control();
+}
+static void test_measured_airspeed_waits_for_the_wind_airspeed() {
+  const float cruise = profile.navigation.cruise_throttle;
+  profile.navigation.cruise_speed = 15.0f;
+  profile.wing.airspeed_use = 1;
+  state.looptime = 0.01f;
+
+  // On the ground the airspeed stays zero, so gains apply as tuned; the
+  // sensor's own reading shows.
+  fly_pressure(0.0f, dynamic_pressure(12.0f), 0.5f);
+  TEST_ASSERT_EQUAL_FLOAT(0.0f, state.airspeed);
+  TEST_ASSERT_TRUE(flags.pitot_valid);
+  TEST_ASSERT_FLOAT_WITHIN(0.05f, 12.0f, state.pitot_airspeed);
+
+  // In flight nothing has shown the sensor right yet: the throttle model
+  // stands, however long the sensor reads.
+  state.rx_filtered.throttle = 0.0f;
+  arm();
+  fly_pressure(cruise, dynamic_pressure(20.0f), 10.0f);
+  TEST_ASSERT_TRUE(flags.in_air);
+  TEST_ASSERT_FLOAT_WITHIN(0.05f, 20.0f, state.pitot_airspeed);
+  TEST_ASSERT_FLOAT_WITHIN(0.15f, 15.0f, state.airspeed);
+  leave_airspeed_sensor_stale();
+}
+static void test_unused_airspeed_sensor_is_published_only() {
+  const float cruise = profile.navigation.cruise_throttle;
+  profile.navigation.cruise_speed = 15.0f;
+  state.looptime = 0.01f;
+
+  arm();
+  fly_pressure(cruise, dynamic_pressure(20.0f), 1.0f);
+  TEST_ASSERT_FLOAT_WITHIN(0.05f, 20.0f, state.pitot_airspeed);
+  TEST_ASSERT_FLOAT_WITHIN(0.15f, 15.0f, state.airspeed);
+  leave_airspeed_sensor_stale();
 }
 static vec3_t turn_setpoint_change(float roll) {
   state.attitude.roll = roll;
@@ -468,6 +525,215 @@ static void test_cruise_speed_ignores_gps_glitch_and_stays_in_range() {
     land();
   }
   TEST_ASSERT_EQUAL_FLOAT(50.0f, profile.navigation.cruise_speed);
+}
+// Circle at 20 m/s in wind with a pitot that reads the given airspeed.
+static void fly_gps_pressure(float pitot_airspeed, float seconds) {
+  for (int i = 0; i < (int)(seconds / 0.1f); i++) {
+    airspeed_test_sample(dynamic_pressure(pitot_airspeed), time_millis());
+    fly_gps(30.0f * DEGTORAD, 20.0f, 3.0f, 0.0f, 0.1f);
+  }
+}
+static float stored_pitot_zero() {
+  return flash_storage.airspeed_zero / AIRSPEED_ZERO_SCALE;
+}
+static void test_first_pitot_zero_is_stored_and_later_ones_only_warn() {
+  state.looptime = 0.01f;
+  target_info.airspeed_id = AIRSPEED_SENSOR_MS4525;
+
+  // The first zero the detected sensor measures goes to the board's storage,
+  // and the ground maintenance thread writes it to flash.
+  airspeed_test_sample(0.0f, time_millis(), 12.0f, AIRSPEED_ZERO_MEASURED);
+  control();
+  wing_save_update();
+  TEST_ASSERT_EQUAL_FLOAT(12.0f, stored_pitot_zero());
+  TEST_ASSERT_EQUAL_UINT8(AIRSPEED_SENSOR_MS4525, flash_storage.airspeed_zero_sensor);
+  flash_storage_t saved;
+  fmc_read_buf(FLASH_STORAGE_OFFSET + FMC_MAGIC_SIZE, (uint8_t *)&saved, sizeof(saved));
+  TEST_ASSERT_EQUAL_INT16(flash_storage.airspeed_zero, saved.airspeed_zero);
+  TEST_ASSERT_EQUAL_UINT8(AIRSPEED_SENSOR_MS4525, saved.airspeed_zero_sensor);
+  TEST_ASSERT_FALSE(flags.pitot_zero_mismatch);
+
+  // A still reading away from it warns until the wing is armed and leaves it.
+  airspeed_test_sample(dynamic_pressure(5.0f), time_millis(), 12.0f, AIRSPEED_ZERO_MISMATCH);
+  control();
+  TEST_ASSERT_EQUAL_FLOAT(12.0f, stored_pitot_zero());
+  TEST_ASSERT_TRUE(flags.pitot_zero_mismatch);
+
+  // The zero a boot flies with, near the stored one, is that boot's only.
+  arm();
+  airspeed_test_sample(dynamic_pressure(5.0f), time_millis(), 14.0f);
+  control();
+  TEST_ASSERT_FALSE(flags.pitot_zero_mismatch);
+  TEST_ASSERT_EQUAL_FLOAT(12.0f, stored_pitot_zero());
+  land();
+
+  // Cleared by the calibration command, it waits for a freshly measured zero: the offset in
+  // use until then is the one being replaced.
+  flash_storage.airspeed_zero_sensor = AIRSPEED_SENSOR_NONE;
+  airspeed_test_sample(0.0f, time_millis(), 12.0f);
+  control();
+  TEST_ASSERT_EQUAL_UINT8(AIRSPEED_SENSOR_NONE, flash_storage.airspeed_zero_sensor);
+  airspeed_test_sample(0.0f, time_millis(), 9.0f, AIRSPEED_ZERO_MEASURED);
+  control();
+  TEST_ASSERT_EQUAL_FLOAT(9.0f, stored_pitot_zero());
+  TEST_ASSERT_EQUAL_UINT8(AIRSPEED_SENSOR_MS4525, flash_storage.airspeed_zero_sensor);
+
+  // Another sensor type measures its own.
+  target_info.airspeed_id = AIRSPEED_SENSOR_DLVR;
+  airspeed_test_sample(0.0f, time_millis(), -3.0f, AIRSPEED_ZERO_MEASURED);
+  control();
+  TEST_ASSERT_EQUAL_FLOAT(-3.0f, stored_pitot_zero());
+  TEST_ASSERT_EQUAL_UINT8(AIRSPEED_SENSOR_DLVR, flash_storage.airspeed_zero_sensor);
+  target_info.airspeed_id = AIRSPEED_SENSOR_NONE;
+  leave_airspeed_sensor_stale();
+}
+static void test_measured_airspeed_leads_while_it_agrees_with_the_wind_airspeed() {
+  state.looptime = 0.002f;
+  profile.wing.airspeed_use = 1;
+  arm();
+  // Turns show the wind and the sensor agrees with its airspeed.
+  fly_gps_pressure(21.0f, 20.0f);
+  TEST_ASSERT_TRUE(flags.wind_valid);
+  TEST_ASSERT_EQUAL_FLOAT(state.pitot_airspeed, state.airspeed);
+
+  // A blocked tube reads a stalled wing: the wind airspeed takes over.
+  fly_gps_pressure(1.0f, 2.0f);
+  TEST_ASSERT_EQUAL_FLOAT(state.pitot_airspeed, state.airspeed);
+  fly_gps_pressure(1.0f, 2.0f);
+  TEST_ASSERT_FLOAT_WITHIN(2.0f, 1.0f, state.pitot_airspeed);
+  TEST_ASSERT_FLOAT_WITHIN(0.5f, 20.0f, state.airspeed);
+
+  // Cleared, the sensor leads again once it has agreed for a while.
+  fly_gps_pressure(21.0f, 2.0f);
+  TEST_ASSERT_FLOAT_WITHIN(0.5f, 20.0f, state.airspeed);
+  TEST_ASSERT_TRUE(state.airspeed != state.pitot_airspeed);
+  fly_gps_pressure(21.0f, 2.0f);
+  TEST_ASSERT_EQUAL_FLOAT(state.pitot_airspeed, state.airspeed);
+
+  // Trusted, it carries on without GPS velocity to compare with.
+  state.gps_health.lock = false;
+  fly_pressure(profile.navigation.cruise_throttle, dynamic_pressure(17.0f), 2.0f);
+  TEST_ASSERT_FALSE(flags.wind_valid);
+  TEST_ASSERT_EQUAL_FLOAT(state.pitot_airspeed, state.airspeed);
+
+  // A dropout returns to the throttle model, and the sensor has to earn its
+  // place again.
+  for (int i = 0; i < 300; i++) {
+    time_test_advance_us(2000);
+    control();
+  }
+  TEST_ASSERT_FALSE(flags.pitot_valid);
+  TEST_ASSERT_FLOAT_WITHIN(0.15f, 15.0f, state.airspeed);
+  fly_pressure(profile.navigation.cruise_throttle, dynamic_pressure(17.0f), 5.0f);
+  TEST_ASSERT_TRUE(flags.pitot_valid);
+  TEST_ASSERT_FLOAT_WITHIN(0.15f, 15.0f, state.airspeed);
+  leave_airspeed_sensor_stale();
+}
+// Straight in the wind of fly_gps_pressure, with the pitot's raw pressure.
+static void fly_straight_pressure(float pressure, float airspeed, float seconds) {
+  for (int i = 0; i < (int)(seconds / 0.1f); i++) {
+    airspeed_test_sample(pressure, time_millis());
+    fly_gps(0.0f, airspeed, 3.0f, 0.0f, 0.1f);
+  }
+}
+static void test_wind_airspeed_judges_the_sensor_only_after_a_recent_turn() {
+  state.looptime = 0.002f;
+  profile.wing.airspeed_use = 1;
+  arm();
+  fly_gps_pressure(20.0f, 20.0f);
+  TEST_ASSERT_EQUAL_FLOAT(state.pitot_airspeed, state.airspeed);
+
+  // Climbed out of the turn's altitude, more wind on the tail reads as
+  // airspeed to the estimate, which keeps the wind it turned in; the sensor
+  // stays.
+  state.altitude += 50.0f;
+  fly_straight_pressure(dynamic_pressure(20.0f), 28.0f, 10.0f);
+  TEST_ASSERT_TRUE(flags.wind_valid);
+  TEST_ASSERT_EQUAL_FLOAT(state.pitot_airspeed, state.airspeed);
+  TEST_ASSERT_FLOAT_WITHIN(0.5f, 20.0f, state.airspeed);
+
+  // A wrong sensor is found out by the next turn.
+  fly_gps_pressure(10.0f, 20.0f);
+  TEST_ASSERT_TRUE(state.airspeed != state.pitot_airspeed);
+  land();
+  leave_airspeed_sensor_stale();
+}
+static void test_trusted_sensor_gives_way_to_a_failed_tube_without_a_turn() {
+  state.looptime = 0.002f;
+  profile.wing.airspeed_use = 1;
+  state.accel = {{0.0f, 0.0f, 1.0f}};
+  // Off, sealed in a climb, and sealed in a descent, which reads backward.
+  const float failed[] = {dynamic_pressure(3.0f), dynamic_pressure(35.0f), -dynamic_pressure(20.0f)};
+  for (const float pressure : failed) {
+    arm();
+    fly_gps_pressure(20.0f, 20.0f);
+    TEST_ASSERT_EQUAL_FLOAT(state.pitot_airspeed, state.airspeed);
+    state.altitude += 50.0f;
+    fly_straight_pressure(pressure, 20.0f, 1.0f);
+    TEST_ASSERT_EQUAL_FLOAT(state.pitot_airspeed, state.airspeed);
+    fly_straight_pressure(pressure, 20.0f, 2.0f);
+    TEST_ASSERT_FLOAT_WITHIN(0.5f, 20.0f, state.airspeed);
+    land();
+  }
+  // Slow flight the wing can carry keeps the sensor.
+  arm();
+  fly_gps_pressure(20.0f, 20.0f);
+  state.altitude += 50.0f;
+  fly_straight_pressure(dynamic_pressure(9.0f), 20.0f, 5.0f);
+  TEST_ASSERT_EQUAL_FLOAT(state.pitot_airspeed, state.airspeed);
+  land();
+  state.accel = {};
+  leave_airspeed_sensor_stale();
+}
+static void test_cruise_speed_not_learned_with_airspeed_sensor() {
+  state.looptime = 0.002f;
+  profile.wing.airspeed_use = 1;
+  arm();
+  // The pitot reads 10% low; turns would fold that error into cruise speed.
+  fly_gps_pressure(18.0f, 60.0f);
+  TEST_ASSERT_TRUE(flags.wind_valid);
+  TEST_ASSERT_EQUAL_FLOAT(state.pitot_airspeed, state.airspeed);
+  land();
+  TEST_ASSERT_EQUAL_FLOAT(15.0f, profile.navigation.cruise_speed);
+  leave_airspeed_sensor_stale();
+}
+static void test_cruise_speed_learned_beside_unused_airspeed_sensor() {
+  state.looptime = 0.002f;
+  arm();
+  fly_gps_pressure(18.0f, 600.0f);
+  land();
+  TEST_ASSERT_FLOAT_WITHIN(0.05f, 17.5f, profile.navigation.cruise_speed);
+  leave_airspeed_sensor_stale();
+}
+static void test_pitot_scale_follows_the_wind_airspeed() {
+  state.looptime = 0.002f;
+  arm();
+  // Before turns show the wind the sensor reads as stored.
+  fly_gps_pressure(18.0f, 3.0f);
+  TEST_ASSERT_FALSE(flags.wind_valid);
+  TEST_ASSERT_FLOAT_WITHIN(0.05f, 18.0f, state.pitot_airspeed);
+
+  // The scale applies as the flight shows it and is stored once landed.
+  fly_gps_pressure(18.0f, 600.0f);
+  TEST_ASSERT_FLOAT_WITHIN(0.2f, 20.0f, state.pitot_airspeed);
+  land();
+  const float scale = (20.0f * 20.0f) / (18.0f * 18.0f);
+  TEST_ASSERT_FLOAT_WITHIN(0.02f, scale, profile.wing.airspeed_scale);
+
+  // The next flight starts from the stored scale.
+  arm();
+  fly_gps_pressure(18.0f, 1.0f);
+  TEST_ASSERT_FLOAT_WITHIN(0.2f, 20.0f, state.pitot_airspeed);
+  land();
+
+  // A blocked tube or a sensor off by more than the limits correct teaches
+  // nothing.
+  profile.wing.airspeed_scale = 1.0f;
+  arm();
+  fly_gps_pressure(8.0f, 600.0f);
+  land();
+  TEST_ASSERT_EQUAL_FLOAT(1.0f, profile.wing.airspeed_scale);
+  leave_airspeed_sensor_stale();
 }
 static void test_gliding_retains_airborne_state_and_motor_cutoff() {
   arm();
@@ -891,7 +1157,10 @@ int main() {
   RUN_TEST(test_pid_gains_follow_airspeed);
   RUN_TEST(test_pid_integral_stays_on_its_surface_in_turns);
   RUN_TEST(test_throttle_model_estimates_airspeed_from_throttle_and_climb);
-  RUN_TEST(test_crsf_airspeed_reports_the_estimate_in_flight);
+  RUN_TEST(test_crsf_airspeed_reports_state_airspeed);
+  RUN_TEST(test_measured_airspeed_waits_for_the_wind_airspeed);
+  RUN_TEST(test_first_pitot_zero_is_stored_and_later_ones_only_warn);
+  RUN_TEST(test_unused_airspeed_sensor_is_published_only);
   RUN_TEST(test_level_turn_coordination_adds_turn_rates);
   RUN_TEST(test_turn_coordination_waits_for_flight);
   RUN_TEST(test_navigation_always_coordinates_turns);
@@ -902,6 +1171,12 @@ int main() {
   RUN_TEST(test_cruise_speed_learns_only_level_near_cruise);
   RUN_TEST(test_cruise_speed_stays_accurate_through_long_loiter);
   RUN_TEST(test_cruise_speed_ignores_gps_glitch_and_stays_in_range);
+  RUN_TEST(test_measured_airspeed_leads_while_it_agrees_with_the_wind_airspeed);
+  RUN_TEST(test_cruise_speed_not_learned_with_airspeed_sensor);
+  RUN_TEST(test_cruise_speed_learned_beside_unused_airspeed_sensor);
+  RUN_TEST(test_pitot_scale_follows_the_wind_airspeed);
+  RUN_TEST(test_wind_airspeed_judges_the_sensor_only_after_a_recent_turn);
+  RUN_TEST(test_trusted_sensor_gives_way_to_a_failed_tube_without_a_turn);
   RUN_TEST(test_pwm_shared_rate_validation);
   RUN_TEST(test_gliding_retains_airborne_state_and_motor_cutoff);
   RUN_TEST(test_autotrim_requires_switch_and_averages_applied_surfaces_once);

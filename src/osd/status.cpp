@@ -312,13 +312,15 @@ static const char *osd_wing_nav_message(void) {
     if (mission_unavailable && flags.arm_state)
       return mission.count ? "MISSION: TOGGLE IN AIR" : osd_no_mission_message();
     // With GPS, warn until home can latch on arming, and armed without one.
-    if (profile.serial.gps == SERIAL_PORT_INVALID)
-      return NULL;
-    if (flags.arm_state && !flags.home_valid)
-      return "NO HOME";
-    if (!flags.arm_state && !flags.gps_home_ready)
-      return "NO GPS FIX";
-    return NULL;
+    if (profile.serial.gps != SERIAL_PORT_INVALID) {
+      if (flags.arm_state && !flags.home_valid)
+        return "NO HOME";
+      if (!flags.arm_state && !flags.gps_home_ready)
+        return "NO GPS FIX";
+    }
+    // Wind into the tube, or a stored zero that no longer fits: covered, the
+    // sensor then still reads away from it. Flying on the stored zero is allowed.
+    return flags.pitot_zero_mismatch ? "PITOT: CHECK ZERO" : NULL;
   default:
     return NULL;
   }
