@@ -20,6 +20,7 @@
 //         crsf: sessions no longer block arming; arming ends them. Missions work over CRSF.
 //         osd: add QUIC_VAL_OSD_SCREEN with the video system, link and canvas size.
 //         info: add uid, a stable 64-bit chip id as 8 big-endian bytes.
+//         info: add baro_id, the barometer detected at boot.
 // 0.2.9 (30cde6a5e): profile: move bind and vtx settings into profile.
 // 0.2.8 (fab52980): rx: add CRSF bind command.
 // 0.2.7 (399b96c5): blackbox: harden logging and transfer handling.
