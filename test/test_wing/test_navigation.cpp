@@ -452,9 +452,9 @@ static float starved_climb_angle_deg(float cruise_speed) {
   TEST_ASSERT_EQUAL(WING_NAV_LOITER, state.wing_nav_state);
   TEST_ASSERT_TRUE(flags.wind_valid);
   TEST_ASSERT_FLOAT_WITHIN(0.5f, 15.0f, state.airspeed);
-  // Navigation asks for the whole climb either way, and the throttle for it.
+  // Navigation asks for the whole climb either way, and at least the throttle for it.
   TEST_ASSERT_FLOAT_WITHIN(0.1f, 20.0f, -wing_nav_command.pitch * RADTODEG);
-  TEST_ASSERT_FLOAT_WITHIN(0.01f, profile.navigation.cruise_throttle + 0.3f, state.throttle);
+  TEST_ASSERT_TRUE(state.throttle >= profile.navigation.cruise_throttle + 0.3f - 0.01f);
   // The pitch of the attitude target, positive nose-down.
   return -asinf(state.stick_vector.pitch) * RADTODEG;
 }
@@ -471,6 +471,40 @@ static void test_climb_holds_level_at_six_tenths_of_cruise_speed() {
 static void test_climb_pitches_part_way_between_the_speed_limits() {
   // 15 m/s is 0.7 of cruise speed, half way between level and the whole climb.
   TEST_ASSERT_FLOAT_WITHIN(1.0f, 10.0f, starved_climb_angle_deg(15.0f / 0.7f));
+}
+
+// Circle level for a minute at 15 m/s with the wind estimate giving the
+// airspeed. Returns the throttle navigation commands.
+static float level_circle_throttle(float cruise_speed) {
+  profile.navigation.cruise_speed = cruise_speed;
+  state.looptime = 0.01f;
+  fly(1U << AUX_LOITER);
+  scripted_altitude = 50.0f;
+  step(100);
+  fly_loiter_circle(profile.navigation.loiter_radius);
+  state.gyro.yaw = 15.0f / profile.navigation.loiter_radius;
+  step(60000);
+  TEST_ASSERT_TRUE(flags.wind_valid);
+  TEST_ASSERT_FLOAT_WITHIN(0.5f, 15.0f, state.airspeed);
+  return wing_nav_command.throttle;
+}
+
+static void test_airspeed_below_cruise_adds_throttle_up_to_its_limit() {
+  TEST_ASSERT_FLOAT_WITHIN(0.01f, profile.navigation.cruise_throttle + 0.2f, level_circle_throttle(18.0f));
+}
+
+static void test_airspeed_above_cruise_takes_no_throttle() {
+  TEST_ASSERT_FLOAT_WITHIN(0.01f, profile.navigation.cruise_throttle, level_circle_throttle(12.0f));
+}
+
+static void test_airspeed_throttle_ends_with_the_wind_estimate() {
+  level_circle_throttle(18.0f);
+  // Straight and level without fixes: the wind no longer gives the airspeed.
+  state.gps_health.lock = false;
+  state.gyro.yaw = 0.0f;
+  step(2000);
+  TEST_ASSERT_FALSE(flags.wind_valid);
+  TEST_ASSERT_TRUE(wing_nav_command.throttle <= profile.navigation.cruise_throttle + 0.01f);
 }
 
 static void test_loiter_levels_pitch_when_baro_goes_stale() {
@@ -2047,6 +2081,9 @@ void run_wing_navigation_tests() {
   RUN_TEST(test_climb_pitches_up_at_cruise_speed);
   RUN_TEST(test_climb_holds_level_at_six_tenths_of_cruise_speed);
   RUN_TEST(test_climb_pitches_part_way_between_the_speed_limits);
+  RUN_TEST(test_airspeed_below_cruise_adds_throttle_up_to_its_limit);
+  RUN_TEST(test_airspeed_above_cruise_takes_no_throttle);
+  RUN_TEST(test_airspeed_throttle_ends_with_the_wind_estimate);
   RUN_TEST(test_loiter_levels_pitch_when_baro_goes_stale);
   RUN_TEST(test_failsafe_drops_without_failsafe_rth);
   RUN_TEST(test_failsafe_before_throw_disarms_without_rth);

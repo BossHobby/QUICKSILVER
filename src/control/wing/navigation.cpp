@@ -34,6 +34,10 @@ static constexpr float ALT_RATE_KP = 3.0f * DEGTORAD; // climb angle per m/s of 
 static constexpr float ALT_RATE_KI = 1.0f * DEGTORAD; // climb angle per m of accumulated climb-rate error
 static constexpr float ALT_MAX_DIVE_ANGLE = 15.0f * DEGTORAD;
 
+// Airspeed hold.
+static constexpr float AIRSPEED_THROTTLE_KI = 0.005f; // throttle per second for each m/s below the cruise speed
+static constexpr float AIRSPEED_THROTTLE_MAX = 0.2f;  // most throttle it adds
+
 // Cruise.
 static constexpr uint32_t CRUISE_LOCK_DELAY_MS = 500; // centered roll and yaw before the course locks, as in ArduPlane
 static constexpr float CRUISE_STICK_CENTER = 0.05f;   // filtered stick magnitude treated as centered
@@ -91,6 +95,7 @@ static struct {
   uint32_t gps_lost_ms;      // start of the IMU-heading return
   uint32_t descend_ms;       // start of the failsafe glide
   uint32_t waypoint_hold_ms; // start of circling a waypoint for its hold time
+  float airspeed_throttle;   // throttle added to regain the cruise airspeed
   bool mission_held;         // mission switch on since before navigation was available, other than through a finished launch
   bool mission_requested;    // the switches requested the mission in the latest update
 } nav;
@@ -774,6 +779,28 @@ nav_command_result_t nav_mission_replace(const mission_t *updated) {
   return NAV_RESULT_OK;
 }
 
+// Throttle added to regain the cruise airspeed, which the climb feed-forward
+// alone does not hold: flown, a 6 degree climb on it was 3 m/s slow.
+//
+// It only ever adds throttle. The airspeed is GPS velocity less an estimated
+// wind, and that estimate can be wrong while it claims to be valid: straight
+// flight shows it nothing of the wind along the nose, so it lags a wind that
+// changes with altitude until the next turn, and a steady sideslip reads as
+// wind. Reading high, a hold that also reduced throttle would slow a wing that
+// is already slow. Reading low, this costs AIRSPEED_THROTTLE_MAX at most.
+// Without a wind estimate there is no airspeed to hold, and the failsafe
+// glide has no throttle to add to.
+static float airspeed_throttle(wing_nav_state_t next, float dt) {
+  const float cruise_speed = profile.navigation.cruise_speed;
+  if (!flags.wind_valid || cruise_speed <= 0.0f || next == WING_NAV_DESCEND) {
+    nav.airspeed_throttle = 0.0f;
+    return 0.0f;
+  }
+  const float change = AIRSPEED_THROTTLE_KI * (cruise_speed - state.airspeed) * dt;
+  nav.airspeed_throttle = constrain(nav.airspeed_throttle + change, 0.0f, AIRSPEED_THROTTLE_MAX);
+  return nav.airspeed_throttle;
+}
+
 void nav_update_wing(float dt) {
   const uint32_t now_ms = time_millis();
   const nav_request_t request = nav_request(now_ms);
@@ -808,6 +835,7 @@ void nav_update_wing(float dt) {
     wing_nav_command.roll = constrain(state.attitude.roll, -max_bank, max_bank);
     wing_nav_command.pitch = state.attitude.pitch;
     wing_nav_command.throttle = state.throttle;
+    nav.airspeed_throttle = 0.0f;
   }
   if (flags.gps_valid)
     nav.speed = vec2_magnitude(vec3_horizontal(state.velocity));
@@ -833,7 +861,8 @@ void nav_update_wing(float dt) {
   // nose down at low airspeed; the throttle still follows the climb the
   // altitude asks for.
   wing_nav_command.pitch = slew(wing_nav_command.pitch, -climb_angle, PITCH_SLEW_RATE * dt);
-  const float throttle = constrain(profile.navigation.cruise_throttle + WING_THROTTLE_PER_CLIMB_DEG * climb_angle * RADTODEG, 0.0f, 1.0f);
+  const float climb_throttle = profile.navigation.cruise_throttle + WING_THROTTLE_PER_CLIMB_DEG * climb_angle * RADTODEG;
+  const float throttle = constrain(climb_throttle + airspeed_throttle(next, dt), 0.0f, 1.0f);
   wing_nav_command.throttle = next == WING_NAV_DESCEND ? 0.0f : slew(wing_nav_command.throttle, throttle, THROTTLE_SLEW_RATE * dt);
 
   blackbox_set_debug(BBOX_DEBUG_NAVIGATION, 4, state.wing_nav_state);
