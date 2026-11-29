@@ -815,8 +815,8 @@ nav_command_result_t nav_mission_replace(const mission_t *updated) {
   return NAV_RESULT_OK;
 }
 
-// Throttle added to regain the cruise airspeed, which the climb feed-forward
-// alone does not hold: flown, a 6 degree climb on it was 3 m/s slow.
+// Throttle added to regain the cruise airspeed where the climb feed-forward
+// does not hold it: another airframe, a battery sagging, or wind shear.
 //
 // It only ever adds throttle. The airspeed is GPS velocity less an estimated
 // wind, and that estimate can be wrong while it claims to be valid: straight

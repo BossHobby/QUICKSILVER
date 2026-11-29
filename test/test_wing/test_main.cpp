@@ -175,7 +175,7 @@ static void test_throttle_model_estimates_airspeed_from_throttle_and_climb() {
 
   // Climb throttle holds cruise airspeed; attitude pitch is positive nose-down.
   state.attitude.pitch = -10.0f * DEGTORAD;
-  fly_throttle(cruise + 0.15f, 20.0f);
+  fly_throttle(cruise + 10.0f * WING_THROTTLE_PER_CLIMB_DEG, 20.0f);
   TEST_ASSERT_FLOAT_WITHIN(0.15f, cruise_speed, state.airspeed);
 
   // An idle glide is bounded by the model's slow limit.
