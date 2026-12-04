@@ -6,13 +6,9 @@
 #include "control/control.h"
 #include "control/output.h"
 #include "control/pid.h"
-#include "control/wing/airspeed.h"
 #include "control/wing/autolaunch.h"
-#include "control/wing/navigation.h"
-#include "core/flash.h"
 #include "core/profile.h"
 #include "core/project.h"
-#include "core/tasks.h"
 #include "driver/time.h"
 #include "util/util.h"
 
@@ -81,6 +77,7 @@ static void wing_cancel_autotrim() {
         profile.outputs[i].trim = autotrim.outputs[i].backup;
       }
     }
+    wing_save_cancel(WING_SAVE_AUTOTRIM);
   }
   state.wing_autotrim_state = WING_AUTOTRIM_IDLE;
 }
@@ -122,9 +119,10 @@ static void wing_autotrim_apply() {
   // The trim now holds the correction the integrator carried.
   pid_reset_i();
   state.wing_autotrim_state = WING_AUTOTRIM_SAVE_PENDING;
+  wing_save_request(WING_SAVE_AUTOTRIM);
 }
 
-void wing_update_autotrim(bool armed_at_start, wing_mode_t mode) {
+void wing_update_autotrim(wing_mode_t mode) {
   if (!rx_aux_on(AUX_AUTOTRIM)) {
     wing_cancel_autotrim();
     // A switch already on at arming must be cycled, so the pilot chooses
@@ -145,16 +143,6 @@ void wing_update_autotrim(bool armed_at_start, wing_mode_t mode) {
     wing_autotrim_apply();
   }
   if (state.wing_autotrim_state == WING_AUTOTRIM_SAVE_PENDING) {
-    // Flight holds profile_mutex only for passes that start disarmed. The save
-    // blocks with interrupts masked, so wait while GPS shows a gliding wing.
-    const bool moving = state.gps_health.lock && state.gps_speed >= WING_FLYING_MIN_SPEED;
-    if (!flags.arm_state && !armed_at_start && !moving) {
-      flash_save();
-      flight_reset_runtime();
-      state.wing_autotrim_state = WING_AUTOTRIM_SAVED;
-      // The profile write includes the learned cruise speed.
-      wing_airspeed_mark_saved();
-    }
     return;
   }
   if (!flags.arm_state) {

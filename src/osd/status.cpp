@@ -270,7 +270,7 @@ static const char *osd_wing_autotrim_message(void) {
 }
 
 static const char *osd_wing_nav_message(void) {
-  const bool rth = flags.wing_nav_failsafe || rx_aux_on(AUX_RETURN_TO_HOME);
+  const bool rth = state.failsafe_owner == FAILSAFE_OWNER_RTH || rx_aux_on(AUX_RETURN_TO_HOME);
   // A mission switch that loiters could not start its route.
   const bool mission_unavailable = !rth && rx_aux_on(AUX_MISSION);
   switch (state.wing_nav_state) {
@@ -583,7 +583,7 @@ bool osd_status_update(osd_element_t *el) {
 #endif
 #ifdef VEHICLE_WING
     const char *nav_message = osd_wing_nav_message();
-    if (nav_message && (state.failsafe_owner == FAILSAFE_OWNER_MISSION || flags.wing_nav_failsafe)) {
+    if (nav_message && state.failsafe_owner != FAILSAFE_OWNER_NONE) {
       osd_status_show_text(MODE_HOLD, STATUS_RTH, nav_message);
       return osd_status_print(el);
     }

@@ -224,8 +224,19 @@ static void gps_heading_update(float dt) {
     reseed = true;
   }
 
-  // calculate heading error
-  const float heading_error = wrap_rad(state.gps_heading * DEGTORAD - state.attitude.yaw);
+  // Calculate heading error. On a wing with a converged wind estimate, fuse
+  // the air-relative nose direction rather than the crabbed ground track so
+  // heading aligns with the airframe and nav_observe_heading().
+  float target_heading = state.gps_heading * DEGTORAD;
+#ifdef VEHICLE_WING
+  if (flags.wind_valid) {
+    const float air_north = state.gps_velocity.north - state.wind_speed.north;
+    const float air_east = state.gps_velocity.east - state.wind_speed.east;
+    if (air_north * air_north + air_east * air_east > GPS_MIN_SPEED * GPS_MIN_SPEED)
+      target_heading = atan2approx_rad(air_east, air_north);
+  }
+#endif
+  const float heading_error = wrap_rad(target_heading - state.attitude.yaw);
 
   // Seed once during ordinary flight; never snap yaw while an override
   // steers in the earth frame.

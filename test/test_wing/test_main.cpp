@@ -8,6 +8,8 @@
 #include "control/control.h"
 #include "control/output.h"
 #include "control/pid.h"
+#include "control/wing/airspeed.h"
+#include "control/wing/control.h"
 #include "control/wing/navigation.h"
 #include "core/failloop.h"
 #include "core/flash.h"
@@ -23,6 +25,7 @@ extern const profile_t default_profile;
 extern void run_wing_safety_tests();
 extern void run_wing_navigation_tests();
 void setUp() {
+  profile_mutex_init();
   profile = default_profile;
   profile_output_update();
   state = {};
@@ -39,6 +42,8 @@ void setUp() {
   state.looptime_inverse = 1000.0f;
   state.GEstG.yaw = 1.0f;
   pid_init();
+  wing_save_cancel(WING_SAVE_AUTOTRIM | WING_SAVE_CRUISE_SPEED);
+  wing_airspeed_mark_saved();
   for (unsigned i = 0; i < 4; i++) {
     target.outputs[i].pin = (gpio_pins_t)(PIN_A0 + i);
     target.outputs[i].caps = OUTPUT_CAP_PWM | OUTPUT_CAP_DSHOT;
@@ -306,7 +311,7 @@ static void test_airspeed_follows_gps_and_wind_once_turns_show_the_wind() {
   TEST_ASSERT_FALSE(flags.wind_valid);
   TEST_ASSERT_FLOAT_WITHIN(0.1f, 15.0f, state.airspeed);
 }
-// Land and disarm; the wing stops, so pending saves go through.
+// Land and disarm; the wing stops, so the ground maintenance thread persists pending saves.
 static void land() {
   state.gps_speed = 0.0f;
   state.gps_velocity = {};
@@ -314,9 +319,12 @@ static void land() {
   state.aux_active &= ~(1U << AUX_ARMING);
   control();
   control();
+  wing_save_update();
   TEST_ASSERT_FALSE(flags.in_air);
 }
 static void test_cruise_speed_holds_through_a_flight_and_moves_half_way_once_landed() {
+  profile_t initial = profile;
+  fmc_write_buf(PROFILE_STORAGE_OFFSET + FMC_MAGIC_SIZE, (uint8_t *)&initial, sizeof(initial));
   state.looptime = 0.002f;
   arm();
   // Straight flight in wind shows ground speed only and teaches nothing.
@@ -328,18 +336,44 @@ static void test_cruise_speed_holds_through_a_flight_and_moves_half_way_once_lan
   TEST_ASSERT_FLOAT_WITHIN(0.3f, 20.0f, state.airspeed);
   TEST_ASSERT_EQUAL_FLOAT(15.0f, profile.navigation.cruise_speed);
 
-  // Landed and disarmed, it moves half way to the flight's average and is
-  // stored once the wing stops.
-  land();
+  // Disarming updates the profile without Flight touching flash; the ground
+  // maintenance thread persists it once the wing stops.
+  state.gps_speed = 0.0f;
+  state.gps_velocity = {};
+  state.rx_filtered.throttle = 0.0f;
+  state.aux_active &= ~(1U << AUX_ARMING);
+  control();
+  control();
+  TEST_ASSERT_FALSE(flags.in_air);
   TEST_ASSERT_FLOAT_WITHIN(0.1f, 17.5f, profile.navigation.cruise_speed);
-  profile_t saved;
+  profile_t saved = {};
+  fmc_read_buf(PROFILE_STORAGE_OFFSET + FMC_MAGIC_SIZE, (uint8_t *)&saved, sizeof(saved));
+  TEST_ASSERT_EQUAL_FLOAT(15.0f, saved.navigation.cruise_speed);
+  wing_save_update();
   fmc_read_buf(PROFILE_STORAGE_OFFSET + FMC_MAGIC_SIZE, (uint8_t *)&saved, sizeof(saved));
   TEST_ASSERT_EQUAL_FLOAT(profile.navigation.cruise_speed, saved.navigation.cruise_speed);
 }
 static constexpr float KPH = 1.0f / 3.6f;
 static void test_cruise_speed_converges_over_flights() {
   state.looptime = 0.002f;
-  // 126 km/h from the 54 km/h default, in gentle 15 degree turns.
+  // Sub-0.5 m/s steps accumulate across flights and persist once >= 0.5 m/s.
+  profile_t initial = profile;
+  fmc_write_buf(PROFILE_STORAGE_OFFSET + FMC_MAGIC_SIZE, (uint8_t *)&initial, sizeof(initial));
+  arm();
+  fly_gps(15.0f * DEGTORAD, 15.8f, 0.0f, 0.0f, 30.0f);
+  land();
+  TEST_ASSERT_FLOAT_WITHIN(0.05f, 15.4f, profile.navigation.cruise_speed);
+  profile_t saved = {};
+  fmc_read_buf(PROFILE_STORAGE_OFFSET + FMC_MAGIC_SIZE, (uint8_t *)&saved, sizeof(saved));
+  TEST_ASSERT_EQUAL_FLOAT(15.0f, saved.navigation.cruise_speed);
+  arm();
+  fly_gps(15.0f * DEGTORAD, 15.8f, 0.0f, 0.0f, 30.0f);
+  land();
+  TEST_ASSERT_FLOAT_WITHIN(0.05f, 15.6f, profile.navigation.cruise_speed);
+  fmc_read_buf(PROFILE_STORAGE_OFFSET + FMC_MAGIC_SIZE, (uint8_t *)&saved, sizeof(saved));
+  TEST_ASSERT_FLOAT_WITHIN(0.05f, 15.6f, saved.navigation.cruise_speed);
+
+  // 126 km/h from the learned reference, in gentle 15 degree turns.
   for (int flight = 0; flight < 5; flight++) {
     arm();
     fly_gps(15.0f * DEGTORAD, 126.0f * KPH, 4.0f, 2.0f, 120.0f);
@@ -563,16 +597,20 @@ static void test_autotrim_saves_on_disarm_with_switch_on() {
   state.rx_filtered.roll = 0.2f;
   start_autotrim();
   finish_autotrim();
+  // Armed, ground maintenance does not touch flash.
+  wing_save_update();
+  TEST_ASSERT_EQUAL(WING_AUTOTRIM_SAVE_PENDING, state.wing_autotrim_state);
   state.aux_active &= ~(1U << AUX_ARMING);
   control();
-  // The disarming pass started armed, without configuration ownership.
+  control();
+  // Flight itself never writes flash; the ground maintenance thread does.
   TEST_ASSERT_EQUAL(WING_AUTOTRIM_SAVE_PENDING, state.wing_autotrim_state);
   state.gps_health.lock = 1;
   state.gps_speed = 10.0f; // A disarmed wing still gliding defers the save.
-  control();
+  wing_save_update();
   TEST_ASSERT_EQUAL(WING_AUTOTRIM_SAVE_PENDING, state.wing_autotrim_state);
   state.gps_speed = 0.0f;
-  control();
+  wing_save_update();
   TEST_ASSERT_EQUAL(WING_AUTOTRIM_SAVED, state.wing_autotrim_state);
   profile_t saved = {};
   fmc_read_buf(PROFILE_STORAGE_OFFSET + FMC_MAGIC_SIZE, (uint8_t *)&saved, sizeof(saved));
@@ -581,6 +619,7 @@ static void test_autotrim_saves_on_disarm_with_switch_on() {
   // No repeated save while the switch remains on.
   profile.outputs[1].trim = 123;
   control();
+  wing_save_update();
   fmc_read_buf(PROFILE_STORAGE_OFFSET + FMC_MAGIC_SIZE, (uint8_t *)&saved, sizeof(saved));
   TEST_ASSERT_EQUAL_INT(200, saved.outputs[1].trim);
   state.aux_active &= ~(1U << AUX_AUTOTRIM);
@@ -623,6 +662,7 @@ static void test_autotrim_switch_off_on_disarm_cancels_without_saving() {
   finish_autotrim();
   state.aux_active &= ~((1U << AUX_AUTOTRIM) | (1U << AUX_ARMING));
   control();
+  wing_save_update();
   TEST_ASSERT_EQUAL(WING_AUTOTRIM_IDLE, state.wing_autotrim_state);
   TEST_ASSERT_EQUAL_INT(0, profile.outputs[1].trim);
   fmc_read_buf(PROFILE_STORAGE_OFFSET + FMC_MAGIC_SIZE, (uint8_t *)&saved, sizeof(saved));
@@ -769,6 +809,39 @@ static void test_failsafe_stops_surfaces_at_trimmed_center() {
   TEST_ASSERT_FLOAT_WITHIN(0.0001f, 0.2f, pwm_values[3]);
 }
 
+static void test_wind_rejects_degraded_gps_and_survives_steep_pitch() {
+  state.looptime = 0.002f;
+  arm();
+  fly_gps(30.0f * DEGTORAD, 15.0f, 5.0f, -3.0f, 30.0f);
+  TEST_ASSERT_TRUE(flags.wind_valid);
+  TEST_ASSERT_FLOAT_WITHIN(0.4f, 5.0f, state.wind_speed.north);
+  TEST_ASSERT_FLOAT_WITHIN(0.4f, -3.0f, state.wind_speed.east);
+
+  // Degraded GPS speed accuracy or critical jamming must not be trusted.
+  state.gps_speed_accuracy = 5.0f;
+  control();
+  TEST_ASSERT_FALSE(flags.wind_valid);
+  state.gps_speed_accuracy = 0.0f;
+  state.gps_health.jamming = GPS_JAMMING_CRITICAL;
+  control();
+  TEST_ASSERT_FALSE(flags.wind_valid);
+  state.gps_health.jamming = GPS_JAMMING_OK;
+
+  // Brief steep pitch pauses integration without discarding the wind vector.
+  state.attitude.pitch = -80.0f * DEGTORAD;
+  control();
+  state.attitude.pitch = 0.0f;
+  fly_gps(30.0f * DEGTORAD, 15.0f, 5.0f, -3.0f, 5.0f);
+  TEST_ASSERT_TRUE(flags.wind_valid);
+  TEST_ASSERT_FLOAT_WITHIN(0.6f, 5.0f, state.wind_speed.north);
+  TEST_ASSERT_FLOAT_WITHIN(0.6f, -3.0f, state.wind_speed.east);
+
+  // An explicitly disabled cruise_speed (0) is not overwritten on landing.
+  profile.navigation.cruise_speed = 0.0f;
+  land();
+  TEST_ASSERT_EQUAL_FLOAT(0.0f, profile.navigation.cruise_speed);
+}
+
 int main() {
   // Native flash writes stay in a private directory, away from simulator data.
   char original_dir[4096];
@@ -810,6 +883,7 @@ int main() {
   RUN_TEST(test_autotrim_reports_missing_surfaces);
   RUN_TEST(test_autotrim_captures_slow_nose_high_flight);
   RUN_TEST(test_failsafe_stops_surfaces_at_trimmed_center);
+  RUN_TEST(test_wind_rejects_degraded_gps_and_survives_steep_pitch);
   run_wing_safety_tests();
   run_wing_navigation_tests();
   const int result = UNITY_END();

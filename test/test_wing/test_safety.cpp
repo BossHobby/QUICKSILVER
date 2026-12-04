@@ -7,6 +7,7 @@
 #include "control/control.h"
 #include "control/navigation.h"
 #include "control/pid.h"
+#include "control/wing/navigation.h"
 #include "core/profile.h"
 #include "driver/motor.h"
 #include "driver/time.h"
@@ -560,6 +561,85 @@ static void test_wing_default_level_response_has_no_derivative_kick_or_voltage_b
   TEST_ASSERT_EQUAL_FLOAT(first_p, state.pid_p_term.roll);
 }
 
+static void test_wing_angle_pid_no_kick_during_nav_and_no_ground_iterm() {
+  prepare(1U << AUX_LEVELMODE);
+  profile.pid.small_angle.kd = profile.pid.big_angle.kd = 3.0f;
+  profile.pid.pid_rates[0].ki = (vec3_t){{100.0f, 100.0f, 0.0f}};
+  pid_rates_update();
+
+  // Disarmed with AUX_AUTOLAUNCH on: Level mode still differentiates angle_error.
+  state.aux_active = (1U << AUX_LEVELMODE) | (1U << AUX_AUTOLAUNCH);
+  tick();
+  state.rx_filtered.roll = 0.5f;
+  tick();
+  const float bench_angle = 0.5f * profile.rate.level_max_angle * DEGTORAD;
+  TEST_ASSERT_TRUE(state.setpoint.roll > sinf(bench_angle) * profile.pid.small_angle.kp + 1.0f);
+  state.rx_filtered.roll = 0.0f;
+  state.aux_active = (1U << AUX_ARMING) | (1U << AUX_PREARM) | (1U << AUX_LEVELMODE);
+  tick();
+
+  // Tilted while armed on the ground: I-term must not wind up before takeoff.
+  state.GEstG = {{0.3f, 0.0f, 0.9539392f}};
+  tick(200);
+  TEST_ASSERT_FALSE(flags.in_air);
+  TEST_ASSERT_EQUAL_FLOAT(0.0f, state.pid_i_term.roll);
+
+  // During wing navigation, target steps must not kick the angle D-term.
+  flags.in_air = 1;
+  state.GEstG = {{0.0f, 0.0f, 1.0f}};
+  state.gyro = {};
+  state.wing_nav_state = WING_NAV_LOITER;
+  wing_nav_command = {.roll = 0.0f, .pitch = 0.0f, .throttle = profile.navigation.cruise_throttle};
+  tick();
+  wing_nav_command.roll = 20.0f * DEGTORAD;
+  tick();
+  const float expected_p = sinf(20.0f * DEGTORAD) * profile.pid.small_angle.kp;
+  TEST_ASSERT_FLOAT_WITHIN(0.05f, expected_p, state.setpoint.roll);
+}
+
+static void test_wing_launch_baro_max_altitude_and_gravity_free_throw() {
+  prepare_launch();
+  // Resting nose-up at 30 degrees (accel_raw.pitch == GEstG.pitch == -0.5g)
+  // must not trigger a low accel_threshold throw.
+  profile.wing.autolaunch.accel_threshold = 0.4f;
+  state.GEstG = {{0.0f, -0.5f, 0.8660254f}};
+  state.accel_raw = state.GEstG;
+  tick(200);
+  TEST_ASSERT_EQUAL(WING_LAUNCH_WAIT, state.wing_launch_state);
+
+  // Real forward throw triggers launch, and barometer altitude ends climb at max_altitude without GPS.
+  profile.wing.autolaunch.max_altitude = 15.0f;
+  flags.altitude_valid = 1;
+  state.altitude = 0.0f;
+  state.accel_raw.pitch = state.GEstG.pitch - 1.5f;
+  tick(profile.wing.autolaunch.detect_time_ms + 2);
+  TEST_ASSERT_EQUAL(WING_LAUNCH_MOTOR_DELAY, state.wing_launch_state);
+  state.accel_raw = state.GEstG;
+  tick(profile.wing.autolaunch.motor_delay_ms + profile.wing.autolaunch.spinup_ms + 5);
+  TEST_ASSERT_EQUAL(WING_LAUNCH_ACTIVE, state.wing_launch_state);
+  state.altitude = 15.5f;
+  tick();
+  TEST_ASSERT_EQUAL(WING_LAUNCH_FINISH, state.wing_launch_state);
+}
+
+static void test_wing_flight_mode_reports_launch_and_throttle_curve_applies() {
+  prepare_launch();
+  TEST_ASSERT_EQUAL_STRING("LAUNCH", control_flight_mode_name());
+  state.aux_active &= ~(1U << AUX_AUTOLAUNCH);
+  tick();
+  TEST_ASSERT_EQUAL_STRING("MANUAL", control_flight_mode_name());
+
+  // Non-zero throttle expo shapes pilot throttle around throttle_mid.
+  profile.rate.throttle_mid = 0.5f;
+  profile.rate.throttle_expo = 0.8f;
+  state.rx_filtered.throttle = 0.25f;
+  tick();
+  const float shaped = state.throttle;
+  profile.rate.throttle_expo = 0.0f;
+  tick();
+  TEST_ASSERT_TRUE(shaped > state.throttle + 0.05f);
+}
+
 void run_wing_safety_tests() {
   RUN_TEST(test_wing_angle_corrects_roll_and_pitch_in_both_directions);
   RUN_TEST(test_wing_angle_stick_commands_and_manual_handoff);
@@ -586,4 +666,7 @@ void run_wing_safety_tests() {
   RUN_TEST(test_wing_gps_home_latches_on_arm);
   RUN_TEST(test_wing_gps_home_vector_crosses_antimeridian);
   RUN_TEST(test_wing_default_level_response_has_no_derivative_kick_or_voltage_boost);
+  RUN_TEST(test_wing_angle_pid_no_kick_during_nav_and_no_ground_iterm);
+  RUN_TEST(test_wing_launch_baro_max_altitude_and_gravity_free_throw);
+  RUN_TEST(test_wing_flight_mode_reports_launch_and_throttle_curve_applies);
 }

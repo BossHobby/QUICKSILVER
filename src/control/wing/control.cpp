@@ -1,5 +1,6 @@
 #include "control/wing/control.h"
 
+#include <atomic>
 #include <math.h>
 #include <stddef.h>
 
@@ -12,26 +13,101 @@
 #include "control/wing/autolaunch.h"
 #include "control/wing/autotrim.h"
 #include "control/wing/navigation.h"
+#include "core/flash.h"
 #include "core/profile.h"
 #include "core/project.h"
+#include "core/tasks.h"
 #include "driver/motor.h"
+#include "driver/servo.h"
 #include "driver/time.h"
 #include "io/blackbox.h"
 #include "osd/render.h"
+#include "util/mutex.h"
 #include "util/util.h"
 
 // Turn coordination stops growing at this bank and fades out between the
-// fade angles; it also stops beyond WING_TURN_PITCH_LIMIT.
+// fade angles; it also stops beyond WING_TURN_PITCH_LIMIT, where bank is undefined.
 static constexpr float TURN_BANK_LIMIT = 60.0f * DEGTORAD;
 static constexpr float TURN_FADE_START = 70.0f * DEGTORAD;
 static constexpr float TURN_FADE_END = 80.0f * DEGTORAD;
 // A slower airspeed estimate does not turn the wing any faster.
 static constexpr float TURN_MIN_SPEED = 5.0f; // m/s
 
+// Blend from automatic to pilot throttle when leaving powered navigation so a
+// lowered stick does not cut the motor abruptly on handback.
+static constexpr uint32_t THROTTLE_HANDBACK_TIME_US = 500000U;
+static constexpr uint32_t GLIDER_IN_AIR_TIME_MS = 250;
+
+typedef enum : uint8_t {
+  HANDBACK_IDLE,
+  HANDBACK_ARMED,
+  HANDBACK_BLENDING,
+} handback_state_t;
+
+static struct {
+  handback_state_t state;
+  float from;
+  uint32_t start_us;
+} handback;
+
+static uint32_t gps_in_air_start_ms;
+
+// Pending profile-save reasons (WING_SAVE_*), set by Flight and consumed by
+// wing_save_update() on the USB ground-maintenance thread.
+static std::atomic<uint8_t> save_pending{0};
+static_assert(std::atomic<uint8_t>::is_always_lock_free);
+
 motor_test_t motor_test = {
     .active = 0,
     .value = {0.0f},
 };
+
+void wing_save_request(uint8_t reason) {
+  save_pending.fetch_or(reason, std::memory_order_relaxed);
+}
+
+void wing_save_cancel(uint8_t reason) {
+  save_pending.fetch_and((uint8_t)~reason, std::memory_order_relaxed);
+}
+
+COLD_CODE void wing_save_update() {
+  if (save_pending.load(std::memory_order_relaxed) == 0)
+    return;
+  // A disarmed wing may still be gliding, and the save masks interrupts.
+  if (state.gps_health.lock && state.gps_speed >= WING_FLYING_MIN_SPEED)
+    return;
+  mutex_guard_t configuration(profile_mutex);
+  // Flight may have armed or cancelled autotrim while this thread waited for the lock.
+  if (flags.arm_state || (state.gps_health.lock && state.gps_speed >= WING_FLYING_MIN_SPEED))
+    return;
+  const uint8_t pending = save_pending.load(std::memory_order_relaxed);
+  if (pending == 0)
+    return;
+  flight_reset_runtime();
+  flash_save();
+  if (state.wing_autotrim_state == WING_AUTOTRIM_SAVE_PENDING)
+    state.wing_autotrim_state = WING_AUTOTRIM_SAVED;
+  // The profile write includes any learned cruise speed.
+  wing_airspeed_mark_saved();
+  save_pending.store(0, std::memory_order_relaxed);
+}
+
+static void wing_write_outputs() {
+#ifdef MOTOR_BEEPS
+  if (flags.on_ground && !flags.motortest_override &&
+      ((flags.usb_active == 0 && flags.rx_ready && flags.failsafe &&
+        (time_millis() - state.failsafe_time_ms) > MOTOR_BEEPS_TIMEOUT) ||
+       rx_aux_on(AUX_BUZZER_ENABLE))) {
+    motor_beep();
+    servo_update();
+    return;
+  }
+#endif
+#ifdef NOMOTORS
+  motor_set_all(MOTOR_OFF);
+#endif
+  output_write_all();
+}
 
 static void wing_apply_outputs(float throttle, float aileron, float elevator, float rudder) {
   state.mixer_source[OUTPUT_SOURCE_THROTTLE] = throttle;
@@ -41,7 +117,7 @@ static void wing_apply_outputs(float throttle, float aileron, float elevator, fl
   output_apply_mixer_rules();
   output_finalize_motor_values();
   output_write_values();
-  output_write_all();
+  wing_write_outputs();
 }
 
 COLD_CODE static void wing_apply_test_outputs() {
@@ -51,7 +127,7 @@ COLD_CODE static void wing_apply_test_outputs() {
   }
   output_finalize_motor_values();
   output_write_values();
-  output_write_all();
+  wing_write_outputs();
 }
 
 static wing_mode_t wing_active_mode() {
@@ -118,6 +194,7 @@ static void wing_calc_stabilized(wing_mode_t mode, bool launch_stabilized) {
     state.angle_error = input_angle_vector(roll, wing_nav_pitch());
     state.setpoint = (vec3_t){{angle_pid(0), angle_pid(1), steer ? input_rates_calc().yaw : 0.0f}} + wing_turn_rates();
   } else {
+    angle_pid_reset();
     state.setpoint = input_rates_calc();
   }
 
@@ -135,18 +212,66 @@ static void wing_update_throttle() {
   if (!flags.arm_state) {
     state.throttle = 0.0f;
     flags.in_air = 0;
+    gps_in_air_start_ms = 0;
     return;
   }
 
   if (state.rx_filtered.throttle < 0.05f) {
     state.throttle = 0.0f;
   } else {
-    state.throttle = (state.rx_filtered.throttle - 0.05f) * 1.0526316f;
+    const float linear = (state.rx_filtered.throttle - 0.05f) * 1.0526316f;
+    state.throttle = input_throttle_calc(constrain(linear, 0.0f, 1.0f));
   }
 
   if (state.rx_filtered.throttle > THROTTLE_SAFETY) {
     flags.in_air = 1;
+    return;
   }
+  // Unpowered gliders never raise throttle: latch in_air after sustained GPS
+  // flight speed while armed (debounced so arming sees a ground pass first).
+  if (!flags.in_air && !wing_launch_in_progress() && flags.gps_valid && state.gps_speed >= WING_FLYING_MIN_SPEED) {
+    const uint32_t now_ms = time_millis();
+    if (gps_in_air_start_ms == 0)
+      gps_in_air_start_ms = now_ms;
+    else if (now_ms - gps_in_air_start_ms >= GLIDER_IN_AIR_TIME_MS)
+      flags.in_air = 1;
+  } else {
+    gps_in_air_start_ms = 0;
+  }
+}
+
+static float wing_throttle_handback(wing_mode_t wing_mode, float throttle) {
+  if (!flags.arm_state || wing_launch_in_progress()) {
+    handback = {};
+    return throttle;
+  }
+  if (wing_mode == WING_MODE_NAV) {
+    if (state.wing_nav_state == WING_NAV_DESCEND) {
+      handback = {};
+    } else {
+      handback.state = HANDBACK_ARMED;
+      handback.from = wing_nav_command.throttle;
+    }
+    return wing_nav_command.throttle;
+  }
+  if (flags.failsafe) {
+    if (handback.state == HANDBACK_BLENDING)
+      handback.state = HANDBACK_IDLE;
+    return throttle;
+  }
+  if (handback.state == HANDBACK_ARMED) {
+    handback.state = HANDBACK_BLENDING;
+    handback.start_us = time_micros();
+  }
+  if (handback.state != HANDBACK_BLENDING)
+    return throttle;
+  const uint32_t elapsed_us = time_micros() - handback.start_us;
+  if (elapsed_us >= THROTTLE_HANDBACK_TIME_US) {
+    handback.state = HANDBACK_IDLE;
+    return throttle;
+  }
+  const float remaining = 1.0f - (float)elapsed_us / (float)THROTTLE_HANDBACK_TIME_US;
+  return throttle + (handback.from - throttle) * remaining;
 }
 
 bool control_failsafe_active() {
@@ -154,15 +279,12 @@ bool control_failsafe_active() {
 }
 
 HOT_CODE void control() {
-  const bool armed_at_start = flags.arm_state;
   const float previous_throttle = state.throttle;
-  bool motortest_usb = false;
   if (flags.usb_active && motor_test.active) {
     flags.arm_state = 1;
     flags.on_ground = 0;
     flags.motortest_override = 1;
     flags.controls_override = 0;
-    motortest_usb = true;
   } else {
     flags.motortest_override = 0;
   }
@@ -181,12 +303,12 @@ HOT_CODE void control() {
     state.throttle = previous_throttle;
   wing_launch_reset_pids_if_needed();
   const wing_mode_t wing_mode = wing_active_mode();
-  if (wing_mode == WING_MODE_NAV)
-    state.throttle = wing_nav_command.throttle;
+  state.throttle = wing_throttle_handback(wing_mode, state.throttle);
   wing_airspeed_update();
   const bool launch_stabilized = wing_launch_in_progress();
   if (wing_mode == WING_MODE_MANUAL && !launch_stabilized) {
     pid_reset_i();
+    angle_pid_reset();
     state.mixer_source[OUTPUT_SOURCE_THROTTLE] = state.throttle;
     state.mixer_source[OUTPUT_SOURCE_ROLL] = constrain(state.rx_filtered.roll, -1.0f, 1.0f);
     state.mixer_source[OUTPUT_SOURCE_PITCH] = constrain(state.rx_filtered.pitch, -1.0f, 1.0f);
@@ -196,11 +318,7 @@ HOT_CODE void control() {
   }
 
   if (flags.motortest_override) {
-    if (motortest_usb) {
-      wing_apply_test_outputs();
-    } else {
-      wing_apply_outputs(state.throttle, state.rx_filtered.roll, state.rx_filtered.pitch, state.rx_filtered.yaw);
-    }
+    wing_apply_test_outputs();
   } else if (!flags.arm_state || flags.failsafe_outputs_blocked) {
     flags.on_ground = 1;
     state.throttle = 0.0f;
@@ -224,8 +342,7 @@ HOT_CODE void control() {
         state.mixer_source[OUTPUT_SOURCE_YAW]);
   }
   // Update centers after writing this loop's outputs, as in INAV's switched trim.
-  wing_update_autotrim(armed_at_start, wing_mode);
-  wing_airspeed_save(armed_at_start);
+  wing_update_autotrim(wing_mode);
 
   blackbox_set_debug(BBOX_DEBUG_WING, WING_DEBUG_MODE, wing_mode);
   blackbox_set_debug(BBOX_DEBUG_WING, WING_DEBUG_LAUNCH_STATE, state.wing_launch_state);

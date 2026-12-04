@@ -689,7 +689,8 @@ static void print_osd_snr(osd_element_t *el) {
 // Navigation replaces the stick with its own command in state.throttle.
 static float osd_throttle() {
 #if defined(VEHICLE_WING)
-  if (state.wing_nav_state != WING_NAV_INACTIVE)
+  if (state.wing_nav_state != WING_NAV_INACTIVE ||
+      (flags.arm_state && flags.wing_launch_available && state.wing_launch_state < WING_LAUNCH_DONE))
     return state.throttle;
 #elif defined(VEHICLE_MULTI)
   if (flags.controls_override && (state.nav_state >= NAV_STATE_CLIMB || flags.failsafe_hold))
@@ -1213,7 +1214,9 @@ TickType_t osd_display() {
       osd_menu_select_screen(7, OSD_AUTO, "OSD ELEMENTS", OSD_SCREEN_ELEMENTS);
 
       // PAGE 2
+#ifndef VEHICLE_WING
       osd_menu_select_screen(7, OSD_AUTO, "PID MODIFIERS", OSD_SCREEN_PID_MODIFIER);
+#endif
       osd_menu_select_screen(7, OSD_AUTO, "LEVEL MODE", OSD_SCREEN_LEVEL_MODE);
       osd_menu_select_screen(7, OSD_AUTO, "MOTOR SETTINGS", OSD_SCREEN_MOTOR_SETTINGS);
       osd_menu_select_screen(7, OSD_AUTO, "THROTTLE SETTINGS", OSD_SCREEN_THROTTLE_SETTINGS);

@@ -93,6 +93,8 @@ static struct {
 
 static uint32_t failsafe_throttle_up_us = 0;
 static uint32_t failsafe_upright_us = 0; // last time navigation owning a loss was not tilted beyond the crash limit
+#endif
+#if defined(VEHICLE_MULTI) || defined(VEHICLE_WING)
 static failsafe_recovery_t failsafe_rth_recovery;
 #endif
 
@@ -112,10 +114,12 @@ const char *control_flight_mode_name(void) {
 #elif defined(VEHICLE_WING)
   if (state.failsafe_owner == FAILSAFE_OWNER_MISSION)
     return "FS MISSION";
-  if (flags.wing_nav_failsafe)
+  if (state.failsafe_owner == FAILSAFE_OWNER_RTH)
     return state.wing_nav_state == WING_NAV_DESCEND ? "FS DESCEND" : "FS RTH";
   if (state.failsafe_phase == FAILSAFE_PHASE_STAGE1_GUARD)
     return "FS LEVEL";
+  if (flags.arm_state && flags.wing_launch_available && state.wing_launch_state < WING_LAUNCH_DONE)
+    return "LAUNCH";
   if (state.nav_target == NAV_TARGET_MISSION)
     return "MISSION";
   if (state.nav_target == NAV_TARGET_GUIDED)
@@ -204,9 +208,9 @@ static bool failsafe_sticks_active(void) {
          fabsf(state.rx.yaw) > FAILSAFE_STICK_THRESHOLD;
 }
 
-// The owner hands the controls back: the link has been stable for the
-// recovery time and the pilot moves a stick.
-static bool failsafe_update_recovery(failsafe_recovery_t *recovery, uint32_t now_us) {
+// The owner hands the controls back once the link has been stable for the
+// recovery time, and on a powered return or mission once the pilot moves a stick.
+static bool failsafe_update_recovery(failsafe_recovery_t *recovery, uint32_t now_us, bool require_sticks) {
   if (flags.failsafe_signal_lost) {
     recovery->recovering = false;
     return false;
@@ -215,7 +219,7 @@ static bool failsafe_update_recovery(failsafe_recovery_t *recovery, uint32_t now
     recovery->recovering = true;
     recovery->recovered_us = now_us;
   }
-  return now_us - recovery->recovered_us >= FAILSAFE_RECOVERY_TIME_US && failsafe_sticks_active();
+  return now_us - recovery->recovered_us >= FAILSAFE_RECOVERY_TIME_US && (!require_sticks || failsafe_sticks_active());
 }
 
 // A mission flying when the link was lost continues, as ArduPilot does in
@@ -248,7 +252,7 @@ static void failsafe_update_mission(uint32_t now_us) {
       failsafe_mission.handed_over = true;
       failsafe_mission.handover_us = now_us;
     }
-  } else if (failsafe_update_recovery(&failsafe_mission.recovery, now_us)) {
+  } else if (failsafe_update_recovery(&failsafe_mission.recovery, now_us, true)) {
     state.failsafe_owner = FAILSAFE_OWNER_NONE;
   }
 }
@@ -261,6 +265,17 @@ static bool failsafe_airborne(uint32_t now_us) {
           (now_us - failsafe_throttle_up_us) < FAILSAFE_THROTTLE_LOW_TIME_US);
 }
 
+static void failsafe_update_upright(uint32_t now_us) {
+  if (state.failsafe_owner == FAILSAFE_OWNER_NONE || state.GEstG.yaw / ACC_1G > FAILSAFE_CRASH_MIN_TILT)
+    failsafe_upright_us = now_us;
+}
+
+static bool failsafe_navigation_crashed(uint32_t now_us) {
+  return state.failsafe_owner != FAILSAFE_OWNER_NONE && now_us - failsafe_upright_us >= FAILSAFE_CRASH_TIME_US;
+}
+#endif
+
+#if defined(VEHICLE_MULTI) || defined(VEHICLE_WING)
 // RTH that flew through a link loss keeps control until the link has been
 // stable for the recovery time and the pilot moves the sticks. A flapping
 // link therefore never restarts or interrupts the return.
@@ -269,10 +284,21 @@ static void failsafe_update_rth_ownership(uint32_t now_us) {
     failsafe_rth_recovery = {};
     return;
   }
-  if (state.nav_state < NAV_STATE_CLIMB || !profile.navigation.rth_on_failsafe || flags.rx_ready != 1 || !flags.arm_state) {
+#ifdef VEHICLE_WING
+  const bool active = state.wing_nav_state != WING_NAV_INACTIVE;
+  const bool manual_rth = state.wing_nav_state == WING_NAV_RTH_RETURN ||
+                          state.wing_nav_state == WING_NAV_RTH_HOME ||
+                          state.wing_nav_state == WING_NAV_RTH_HEADING;
+  const bool require_sticks = state.wing_nav_state != WING_NAV_DESCEND;
+#else
+  const bool active = state.nav_state >= NAV_STATE_CLIMB;
+  const bool manual_rth = state.nav_target == NAV_TARGET_HOME && state.nav_state != NAV_STATE_POSHOLD;
+  const bool require_sticks = true;
+#endif
+  if (!active || !profile.navigation.rth_on_failsafe || flags.rx_ready != 1 || !flags.arm_state) {
     state.failsafe_owner = FAILSAFE_OWNER_NONE;
   } else if (flags.failsafe_signal_lost &&
-             ((state.nav_target == NAV_TARGET_HOME && state.nav_state != NAV_STATE_POSHOLD && !flags.mission_engaged) ||
+             ((manual_rth && !flags.mission_engaged) ||
               now_us - state.rx_frame_time_us >= FAILSAFE_HOLD_TIME_US)) {
     // A mission or ground station target, position hold, and a return the
     // mission switch ends, rides out the hold-last window like manual flight, so a brief
@@ -283,17 +309,8 @@ static void failsafe_update_rth_ownership(uint32_t now_us) {
   }
   if (state.failsafe_owner != FAILSAFE_OWNER_RTH)
     failsafe_rth_recovery = {};
-  else if (failsafe_update_recovery(&failsafe_rth_recovery, now_us))
+  else if (failsafe_update_recovery(&failsafe_rth_recovery, now_us, require_sticks))
     state.failsafe_owner = FAILSAFE_OWNER_NONE;
-}
-
-static void failsafe_update_upright(uint32_t now_us) {
-  if (state.failsafe_owner == FAILSAFE_OWNER_NONE || state.GEstG.yaw / ACC_1G > FAILSAFE_CRASH_MIN_TILT)
-    failsafe_upright_us = now_us;
-}
-
-static bool failsafe_navigation_crashed(uint32_t now_us) {
-  return state.failsafe_owner != FAILSAFE_OWNER_NONE && now_us - failsafe_upright_us >= FAILSAFE_CRASH_TIME_US;
 }
 #endif
 
@@ -372,17 +389,6 @@ COLD_CODE static void failsafe_update_signal_lost(uint32_t now_us) {
     return;
   }
 
-#ifdef VEHICLE_WING
-  // Navigation takes over within one 10 ms update of stage 1 and then flies
-  // the failsafe; stay in stage 1 with live outputs instead of stage 2.
-  if (flags.wing_nav_failsafe) {
-    flags.failsafe = 1;
-    flags.failsafe_outputs_blocked = 0;
-    failsafe_set_phase(FAILSAFE_PHASE_STAGE1_GUARD, now_us);
-    return;
-  }
-#endif
-
   // A mission that ended during the loss starts the procedure there.
   const uint32_t stage1_us = failsafe_mission.handed_over ? now_us - failsafe_mission.handover_us
                                                           : loss_us - FAILSAFE_HOLD_TIME_US;
@@ -416,8 +422,10 @@ void control_failsafe_update() {
   // Receiver loss can change between navigation updates. A continuing
   // mission owns the loss before failsafe RTH can.
   failsafe_update_mission(now_us);
-#ifdef VEHICLE_MULTI
+#if defined(VEHICLE_MULTI) || defined(VEHICLE_WING)
   failsafe_update_rth_ownership(now_us);
+#endif
+#ifdef VEHICLE_MULTI
   failsafe_update_upright(now_us);
   if (!flags.failsafe_signal_lost && state.failsafe_phase == FAILSAFE_PHASE_IDLE &&
       state.rx_filtered.throttle > THROTTLE_SAFETY) {
@@ -441,6 +449,7 @@ void control_failsafe_update() {
 #endif
   // Navigation flies through the loss until it gives up or the pilot takes over.
   if (state.failsafe_owner != FAILSAFE_OWNER_NONE) {
+    failsafe_clear_stage1_fallback();
     flags.failsafe = 1;
     flags.failsafe_outputs_blocked = 0;
     failsafe_set_phase(FAILSAFE_PHASE_STAGE1_GUARD, now_us);

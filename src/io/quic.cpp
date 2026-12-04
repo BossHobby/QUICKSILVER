@@ -9,6 +9,10 @@
 #include "control/mission.h"
 #include "control/pid.h"
 #include "control/sixaxis.h"
+#ifdef VEHICLE_WING
+#include "control/wing/airspeed.h"
+#include "control/wing/control.h"
+#endif
 #include "core/debug.h"
 #include "core/flash.h"
 #include "core/profile.h"
@@ -316,6 +320,10 @@ COLD_CODE static void set_quic(quic_t *quic, cbor_value_t *dec) {
     check_cbor_error(QUIC_CMD_SET);
 
     flash_save();
+#ifdef VEHICLE_WING
+    wing_save_cancel(WING_SAVE_CRUISE_SPEED);
+    wing_airspeed_mark_saved();
+#endif
 
     servo_stop();
     servo_init();

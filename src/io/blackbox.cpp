@@ -533,7 +533,7 @@ static uint32_t blackbox_state_word() {
   if (flags.lowbatt)
     result |= BBOX_STATE_LOWBATT;
 #if defined(VEHICLE_WING)
-  if (flags.wing_nav_failsafe)
+  if (state.failsafe_owner == FAILSAFE_OWNER_RTH)
     result |= BBOX_STATE_WING_NAV_FAILSAFE;
   result |= (uint32_t)state.wing_nav_state << BBOX_STATE_WING_NAV_SHIFT;
   result |= (uint32_t)state.wing_launch_state << BBOX_STATE_WING_LAUNCH_SHIFT;
