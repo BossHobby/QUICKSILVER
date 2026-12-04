@@ -168,6 +168,12 @@ static inline vec3_t pid_should_enable_iterm_vec() {
   if (state.nav_state == NAV_STATE_TAKEOFF_READY || state.nav_state == NAV_STATE_TAKEOFF_SPINUP)
     return (vec3_t){{0.0f, 0.0f, 0.0f}};
 #endif
+#ifdef VEHICLE_WING
+  // Level tilt while carrying the airframe before launch must not wind up
+  // control surfaces on the ground.
+  if (!flags.in_air)
+    return (vec3_t){{0.0f, 0.0f, 0.0f}};
+#endif
   if (flags.in_air) {
     stick_movement = false;
     return (vec3_t){{1.0f, 1.0f, 1.0f}};
@@ -203,10 +209,13 @@ static inline float pid_tda_compensation() {
 }
 
 HOT_CODE void pid_calc() {
-  const float dynamic_throttle = state.throttle + state.throttle * (1.0f - state.throttle);
-  const float dterm_dynamic_raw_freq = mapf(dynamic_throttle, 0.0f, 1.0f, profile.filter.dterm_dynamic_min, profile.filter.dterm_dynamic_max);
-  const float dterm_dynamic_freq = constrain(dterm_dynamic_raw_freq, profile.filter.dterm_dynamic_min, profile.filter.dterm_dynamic_max);
-  dynamic_filter.coeff(profile.filter.dterm_dynamic_type, dterm_dynamic_freq, state.looptime_autodetect);
+  const bool dterm_active = scaled_rates.kd.roll > 0.0f || scaled_rates.kd.pitch > 0.0f || scaled_rates.kd.yaw > 0.0f;
+  if (dterm_active) {
+    const float dynamic_throttle = state.throttle + state.throttle * (1.0f - state.throttle);
+    const float dterm_dynamic_raw_freq = mapf(dynamic_throttle, 0.0f, 1.0f, profile.filter.dterm_dynamic_min, profile.filter.dterm_dynamic_max);
+    const float dterm_dynamic_freq = constrain(dterm_dynamic_raw_freq, profile.filter.dterm_dynamic_min, profile.filter.dterm_dynamic_max);
+    dynamic_filter.coeff(profile.filter.dterm_dynamic_type, dterm_dynamic_freq, state.looptime_autodetect);
+  }
 
   static vec3_t pid_output = {.roll = 0, .pitch = 0, .yaw = 0};
   const float v_compensation = pid_voltage_compensation();

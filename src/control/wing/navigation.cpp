@@ -17,8 +17,7 @@ static constexpr float L1_PERIOD = 15.0f; // seconds, response period
 static constexpr float L1_DAMPING = 0.75f;
 static constexpr float LOITER_CENTER_MIN_SPEED = 3.0f; // m/s, slower GPS course does not orient the circle
 static constexpr float FALLBACK_BANK = 20.0f * DEGTORAD; // circling without a position to steer by
-// degrees; a sustained coordinated turn loads 1 / cos(bank). Beyond about 40
-// degrees that exceeds the IMU's 1.3 g gravity-correction limit.
+// degrees; caps sustained navigation bank for stall margin and airframe load.
 static constexpr float MAX_BANK_LIMIT = 40.0f;
 
 // How fast the commands move to their targets.
@@ -59,8 +58,11 @@ static constexpr float DESCEND_GLIDE_ANGLE = 5.0f * DEGTORAD; // nose-down durin
 static constexpr uint32_t DESCEND_LATCH_MS = 2000;            // GPS recovery before this resumes the return
 // Wind can hold the ground speed or the height above launch below what shows
 // flight for a while, but not both: with a GPS lock and an aided altitude
-// neither for LANDED_TIME_MS, the wing rests on the ground.
+// neither for LANDED_TIME_MS, the wing rests on the ground. An unpowered wing
+// that is stationary both horizontally and vertically has landed at any
+// elevation.
 static constexpr uint32_t LANDED_TIME_MS = 3000;
+static constexpr float LANDED_MAX_VERTICAL_SPEED = 0.3f; // m/s
 
 typedef enum {
   NAV_REQUEST_NONE,
@@ -127,8 +129,11 @@ static float l1_distance(float speed) {
 
 // L1 lateral acceleration for the angle nu from the ground track to the
 // look-ahead point, clamped to +-90 degrees, as in ArduPlane's AP_L1_Control.
+// A floor from airspeed keeps turn authority in strong headwinds where ground
+// speed is small.
 static float l1_lateral_accel(float sin_nu, float speed) {
-  return 4.0f * L1_DAMPING * L1_DAMPING * speed * speed / l1_distance(speed) * sin_nu;
+  const float effective_speed = MAX(speed, 0.5f * state.airspeed);
+  return 4.0f * L1_DAMPING * L1_DAMPING * effective_speed * effective_speed / l1_distance(effective_speed) * sin_nu;
 }
 
 // sin(nu) with nu clamped to +-90 degrees, from its sine and cosine both scaled
@@ -212,7 +217,7 @@ static float orbit_lateral_accel(vec2_t position, float radius, float direction)
   // Capture: steer the velocity vector toward the center from outside.
   const float cross_velocity = vec2_cross(radial, vel);
   const float inward_velocity = -vec2_dot(radial, vel);
-  const float capture = l1_lateral_accel(l1_sin_nu(cross_velocity, inward_velocity, speed), speed);
+  const float capture = l1_lateral_accel(l1_sin_nu(cross_velocity, inward_velocity, MAX(speed, 1e-3f)), speed);
 
   // Circle: PD on the radial error plus the centripetal demand of the turn.
   const float radial_error = distance - radius;
@@ -501,8 +506,11 @@ static float cruise_climb_angle(float dt) {
 // altitude a headwind alone would read as a landing, so nothing shows one
 // either.
 static bool nav_landed(uint32_t now_ms) {
+  const bool unpowered_still = state.throttle < THROTTLE_SAFETY &&
+                               fabsf(state.velocity.up) < LANDED_MAX_VERTICAL_SPEED;
   const bool flying = !state.gps_health.lock || state.gps_speed >= WING_FLYING_MIN_SPEED ||
-                      !flags.altitude_valid || fabsf(state.altitude) > WING_FLYING_MIN_ALTITUDE;
+                      !flags.altitude_valid ||
+                      (fabsf(state.altitude) > WING_FLYING_MIN_ALTITUDE && !unpowered_still);
   if (flying)
     nav.flying_ms = now_ms;
   return now_ms - nav.flying_ms >= LANDED_TIME_MS;
@@ -790,6 +798,21 @@ nav_command_result_t nav_mission_replace(const mission_t *updated) {
 // is already slow. Reading low, this costs AIRSPEED_THROTTLE_MAX at most.
 // Without a wind estimate there is no airspeed to hold, and the failsafe
 // glide has no throttle to add to.
+// In Cruise, mid-stick holds cruise_throttle; pushing or pulling outside the
+// center band biases base throttle smoothly from idle to full.
+static float nav_base_throttle(nav_request_t request) {
+  const float cruise_thr = profile.navigation.cruise_throttle;
+  if (request != NAV_REQUEST_CRUISE)
+    return cruise_thr;
+  const float offset = state.rx_filtered.throttle - 0.5f;
+  if (fabsf(offset) <= CRUISE_STICK_CENTER)
+    return cruise_thr;
+  const float scale = (fabsf(offset) - CRUISE_STICK_CENTER) / (0.5f - CRUISE_STICK_CENTER);
+  return offset > 0.0f
+             ? cruise_thr + (1.0f - cruise_thr) * scale
+             : cruise_thr * (1.0f - scale);
+}
+
 static float airspeed_throttle(wing_nav_state_t next, float dt) {
   const float cruise_speed = profile.navigation.cruise_speed;
   if (!flags.wind_valid || cruise_speed <= 0.0f || next == WING_NAV_DESCEND) {
@@ -819,7 +842,6 @@ void nav_update_wing(float dt) {
     altitude.hold_exact = false;
   }
   nav.request = request;
-  flags.wing_nav_failsafe = request == NAV_REQUEST_FAILSAFE;
   flags.mission_engaged = false;
   if (request == NAV_REQUEST_NONE) {
     state.wing_nav_state = WING_NAV_INACTIVE;
@@ -861,7 +883,7 @@ void nav_update_wing(float dt) {
   // nose down at low airspeed; the throttle still follows the climb the
   // altitude asks for.
   wing_nav_command.pitch = slew(wing_nav_command.pitch, -climb_angle, PITCH_SLEW_RATE * dt);
-  const float climb_throttle = profile.navigation.cruise_throttle + WING_THROTTLE_PER_CLIMB_DEG * climb_angle * RADTODEG;
+  const float climb_throttle = nav_base_throttle(request) + WING_THROTTLE_PER_CLIMB_DEG * climb_angle * RADTODEG;
   const float throttle = constrain(climb_throttle + airspeed_throttle(next, dt), 0.0f, 1.0f);
   wing_nav_command.throttle = next == WING_NAV_DESCEND ? 0.0f : slew(wing_nav_command.throttle, throttle, THROTTLE_SLEW_RATE * dt);
 

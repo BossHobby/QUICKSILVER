@@ -337,7 +337,7 @@ static void test_loiter_yields_to_failsafe_and_disarm() {
   step(400);
   TEST_ASSERT_EQUAL(FAILSAFE_PHASE_STAGE1_GUARD, state.failsafe_phase);
   TEST_ASSERT_EQUAL(WING_NAV_INACTIVE, state.wing_nav_state);
-  TEST_ASSERT_FALSE(flags.wing_nav_failsafe);
+  TEST_ASSERT_NOT_EQUAL(FAILSAFE_OWNER_RTH, state.failsafe_owner);
   TEST_ASSERT_EQUAL_STRING("FS LEVEL", control_flight_mode_name());
 
   flags.failsafe_signal_lost = 0;
@@ -600,7 +600,7 @@ static void test_failsafe_after_launch_spinup_can_return() {
   lose_link();
   step(1500);
   TEST_ASSERT_TRUE(flags.arm_state);
-  TEST_ASSERT_TRUE(flags.wing_nav_failsafe);
+  TEST_ASSERT_EQUAL(FAILSAFE_OWNER_RTH, state.failsafe_owner);
   TEST_ASSERT_EQUAL(WING_NAV_RTH_HOME, state.wing_nav_state);
   TEST_ASSERT_TRUE(state.throttle > 0.0f);
 }
@@ -642,7 +642,7 @@ static void test_failsafe_rth_preserves_throttle_during_handoff() {
     TEST_ASSERT_FLOAT_WITHIN(0.01f, throttle, state.throttle);
     TEST_ASSERT_FLOAT_WITHIN(0.01f, throttle, state.mixer_source[OUTPUT_SOURCE_THROTTLE]);
   }
-  TEST_ASSERT_TRUE(flags.wing_nav_failsafe);
+  TEST_ASSERT_EQUAL(FAILSAFE_OWNER_RTH, state.failsafe_owner);
   TEST_ASSERT_FLOAT_WITHIN(0.01f, throttle, wing_nav_command.throttle);
 }
 
@@ -718,7 +718,7 @@ static void test_rth_retains_altitude_target_across_baro_outages() {
   control();
   nav_update();
   step(2000);
-  TEST_ASSERT_TRUE(flags.wing_nav_failsafe);
+  TEST_ASSERT_EQUAL(FAILSAFE_OWNER_RTH, state.failsafe_owner);
   TEST_ASSERT_FLOAT_WITHIN(1.0f * DEGTORAD, 0.0f, wing_nav_command.pitch);
 }
 
@@ -790,18 +790,32 @@ static void test_failsafe_rth_keeps_outputs_and_returns_control() {
   lose_link();
   step(3000);
   TEST_ASSERT_TRUE(flags.arm_state);
-  TEST_ASSERT_TRUE(flags.wing_nav_failsafe);
+  TEST_ASSERT_EQUAL(FAILSAFE_OWNER_RTH, state.failsafe_owner);
   TEST_ASSERT_FALSE(flags.failsafe_outputs_blocked);
   TEST_ASSERT_EQUAL(FAILSAFE_PHASE_STAGE1_GUARD, state.failsafe_phase);
   TEST_ASSERT_EQUAL(WING_NAV_RTH_RETURN, state.wing_nav_state);
   TEST_ASSERT_EQUAL_STRING("FS RTH", control_flight_mode_name());
   TEST_ASSERT_FLOAT_WITHIN(0.001f, wing_nav_command.throttle, state.mixer_source[OUTPUT_SOURCE_THROTTLE]);
 
+  // Brief link recovery or centered sticks do not drop out of failsafe RTH.
   flags.failsafe_signal_lost = 0;
+  step(200);
+  TEST_ASSERT_EQUAL(FAILSAFE_OWNER_RTH, state.failsafe_owner);
+  TEST_ASSERT_EQUAL(WING_NAV_RTH_RETURN, state.wing_nav_state);
+  step(500);
+  TEST_ASSERT_EQUAL(FAILSAFE_OWNER_RTH, state.failsafe_owner);
+
+  // Stable link + pilot stick movement hands control back, blending throttle.
+  state.rx_filtered.throttle = 0.0f;
+  state.rx.roll = 0.5f;
   step(20);
-  TEST_ASSERT_FALSE(flags.wing_nav_failsafe);
+  TEST_ASSERT_EQUAL(FAILSAFE_OWNER_NONE, state.failsafe_owner);
   TEST_ASSERT_EQUAL(WING_NAV_INACTIVE, state.wing_nav_state);
   TEST_ASSERT_EQUAL_STRING("MANUAL", control_flight_mode_name());
+  TEST_ASSERT_TRUE(state.throttle > 0.2f);
+  step(600);
+  TEST_ASSERT_EQUAL_FLOAT(0.0f, state.throttle);
+  state.rx.roll = 0.0f;
 }
 
 static void test_failsafe_rth_continues_on_switch_after_recovery() {
@@ -810,11 +824,14 @@ static void test_failsafe_rth_continues_on_switch_after_recovery() {
   step(100);
   lose_link();
   step(2000);
-  TEST_ASSERT_TRUE(flags.wing_nav_failsafe);
+  TEST_ASSERT_EQUAL(FAILSAFE_OWNER_RTH, state.failsafe_owner);
   flags.failsafe_signal_lost = 0;
+  step(600);
+  state.rx.roll = 0.5f;
   step(20);
-  TEST_ASSERT_FALSE(flags.wing_nav_failsafe);
+  TEST_ASSERT_EQUAL(FAILSAFE_OWNER_NONE, state.failsafe_owner);
   TEST_ASSERT_EQUAL(WING_NAV_RTH_RETURN, state.wing_nav_state);
+  state.rx.roll = 0.0f;
 }
 
 static void test_failsafe_without_gps_descends_in_circle() {
@@ -841,6 +858,17 @@ static void test_failsafe_without_gps_descends_in_circle() {
   step(10000);
   TEST_ASSERT_EQUAL_FLOAT(MOTOR_OFF, state.output[0]);
   TEST_ASSERT_TRUE(flags.arm_state); // Servos retain navigation control throughout the glide.
+
+  // Stable link recovery exits the unpowered glide without needing stick input.
+  flags.failsafe_signal_lost = 0;
+  state.rx_filtered.throttle = 0.5f;
+  step(200);
+  TEST_ASSERT_EQUAL(WING_NAV_DESCEND, state.wing_nav_state);
+  TEST_ASSERT_EQUAL_FLOAT(MOTOR_OFF, state.output[0]);
+  step(400);
+  TEST_ASSERT_EQUAL(FAILSAFE_OWNER_NONE, state.failsafe_owner);
+  TEST_ASSERT_EQUAL(WING_NAV_INACTIVE, state.wing_nav_state);
+  TEST_ASSERT_TRUE(state.throttle > 0.4f);
 }
 
 // A failsafe return that lost GPS for longer than a brief dip, gliding with
@@ -870,7 +898,7 @@ static void test_failsafe_glide_keeps_motor_off_when_gps_recovers_at_rest() {
     TEST_ASSERT_EQUAL_FLOAT(MOTOR_OFF, state.output[0]);
   }
   // At rest the link loss ends in the failsafe disarm.
-  TEST_ASSERT_FALSE(flags.wing_nav_failsafe);
+  TEST_ASSERT_NOT_EQUAL(FAILSAFE_OWNER_RTH, state.failsafe_owner);
   TEST_ASSERT_FALSE(flags.arm_state);
 }
 
@@ -880,7 +908,7 @@ static void test_failsafe_glide_resumes_return_when_gps_recovers_in_flight() {
   set_gps(200.0f, 0.0f, -15.0f, 0.0f);
   step();
   TEST_ASSERT_EQUAL(WING_NAV_RTH_RETURN, state.wing_nav_state);
-  TEST_ASSERT_TRUE(flags.wing_nav_failsafe);
+  TEST_ASSERT_EQUAL(FAILSAFE_OWNER_RTH, state.failsafe_owner);
   // The motor ramps back up from the glide.
   TEST_ASSERT_TRUE(wing_nav_command.throttle > 0.0f);
   TEST_ASSERT_TRUE(wing_nav_command.throttle < 0.01f);
@@ -901,7 +929,7 @@ static void test_failsafe_after_landing_disarms_without_motor() {
   lose_link();
   for (uint32_t i = 0; i < 300; i++) {
     step();
-    TEST_ASSERT_FALSE(flags.wing_nav_failsafe);
+    TEST_ASSERT_NOT_EQUAL(FAILSAFE_OWNER_RTH, state.failsafe_owner);
     TEST_ASSERT_EQUAL_FLOAT(MOTOR_OFF, state.output[0]);
   }
   TEST_ASSERT_EQUAL(WING_NAV_INACTIVE, state.wing_nav_state);
@@ -947,11 +975,11 @@ static void test_failsafe_return_continues_slowly_into_a_headwind_without_altitu
   fly_north_of_home(200.0f);
   lose_link();
   step(2000);
-  TEST_ASSERT_TRUE(flags.wing_nav_failsafe);
+  TEST_ASSERT_EQUAL(FAILSAFE_OWNER_RTH, state.failsafe_owner);
   // No barometer: a ground speed the wind holds down does not show a landing.
   set_gps(200.0f, 0.0f, 0.0f, 1.0f);
   step(6000);
-  TEST_ASSERT_TRUE(flags.wing_nav_failsafe);
+  TEST_ASSERT_EQUAL(FAILSAFE_OWNER_RTH, state.failsafe_owner);
   TEST_ASSERT_TRUE(flags.arm_state);
   TEST_ASSERT_TRUE(state.throttle > 0.0f);
 }
@@ -967,7 +995,7 @@ static void test_failsafe_brief_gps_dip_resumes_return() {
   set_gps(200.0f, 0.0f, 15.0f, 0.0f);
   step();
   TEST_ASSERT_EQUAL(WING_NAV_RTH_RETURN, state.wing_nav_state);
-  TEST_ASSERT_TRUE(flags.wing_nav_failsafe);
+  TEST_ASSERT_EQUAL(FAILSAFE_OWNER_RTH, state.failsafe_owner);
   step(2000);
   TEST_ASSERT_FLOAT_WITHIN(0.001f, profile.navigation.cruise_throttle, state.throttle);
 }
@@ -1485,7 +1513,7 @@ static void test_mission_yields_to_rth_and_failsafe() {
   profile.navigation.mission_on_failsafe = false;
   lose_link();
   step(2000);
-  TEST_ASSERT_TRUE(flags.wing_nav_failsafe);
+  TEST_ASSERT_EQUAL(FAILSAFE_OWNER_RTH, state.failsafe_owner);
   TEST_ASSERT_NOT_EQUAL(NAV_TARGET_MISSION, state.nav_target);
   TEST_ASSERT_EQUAL(WING_NAV_RTH_RETURN, state.wing_nav_state);
 }
@@ -1501,7 +1529,7 @@ static void test_mission_continues_through_link_loss() {
   TEST_ASSERT_EQUAL(FAILSAFE_OWNER_MISSION, state.failsafe_owner);
   TEST_ASSERT_TRUE(flags.failsafe);
   TEST_ASSERT_FALSE(flags.failsafe_outputs_blocked);
-  TEST_ASSERT_FALSE(flags.wing_nav_failsafe);
+  TEST_ASSERT_NOT_EQUAL(FAILSAFE_OWNER_RTH, state.failsafe_owner);
   TEST_ASSERT_EQUAL(NAV_TARGET_MISSION, state.nav_target);
   TEST_ASSERT_EQUAL_UINT8(1, state.mission_index);
   TEST_ASSERT_EQUAL(WING_NAV_MISSION, state.wing_nav_state);
@@ -1568,7 +1596,7 @@ static void test_mission_link_loss_without_gps_hands_over_to_failsafe() {
   TEST_ASSERT_EQUAL(FAILSAFE_OWNER_MISSION, state.failsafe_owner);
   step(10000);
   TEST_ASSERT_NOT_EQUAL(FAILSAFE_OWNER_MISSION, state.failsafe_owner);
-  TEST_ASSERT_TRUE(flags.wing_nav_failsafe);
+  TEST_ASSERT_EQUAL(FAILSAFE_OWNER_RTH, state.failsafe_owner);
   TEST_ASSERT_EQUAL(WING_NAV_DESCEND, state.wing_nav_state);
   TEST_ASSERT_TRUE(flags.arm_state);
   TEST_ASSERT_FALSE(flags.failsafe_outputs_blocked);
@@ -2064,6 +2092,64 @@ static void test_mission_completed_circle_follows_a_moved_waypoint() {
   TEST_ASSERT_FLOAT_WITHIN(5.0f, 0.0f, roll_command_deg());
 }
 
+static void test_landed_on_hill_disarms_without_motor() {
+  fly_north_of_home(200.0f);
+  // Landed 25 m above launch elevation with throttle cut and zero vertical speed.
+  state.rx_filtered.throttle = 0.0f;
+  set_gps(200.0f, 0.0f, 0.0f, 0.0f);
+  scripted_altitude = 25.0f;
+  scripted_climb = 0.0f;
+  step(4000);
+  TEST_ASSERT_TRUE(flags.arm_state);
+
+  lose_link();
+  for (uint32_t i = 0; i < 300; i++) {
+    step();
+    TEST_ASSERT_NOT_EQUAL(FAILSAFE_OWNER_RTH, state.failsafe_owner);
+    TEST_ASSERT_EQUAL_FLOAT(MOTOR_OFF, state.output[0]);
+  }
+  TEST_ASSERT_EQUAL(WING_NAV_INACTIVE, state.wing_nav_state);
+  TEST_ASSERT_FALSE(flags.arm_state);
+}
+
+static void test_climb_pitches_nose_down_below_stall_speed() {
+  // 15 m/s is 0.45 of 33.3 m/s cruise speed: pitch gently nose-down (-5 deg climb).
+  TEST_ASSERT_FLOAT_WITHIN(0.5f, -5.0f, starved_climb_angle_deg(15.0f / 0.45f));
+}
+
+static void test_cruise_throttle_stick_biases_base_throttle() {
+  cruise_locked();
+  set_gps(0.0f, 30.0f, 0.0f, 15.0f);
+  state.rx_filtered.throttle = 0.5f;
+  step(2000);
+  TEST_ASSERT_FLOAT_WITHIN(0.001f, profile.navigation.cruise_throttle, state.throttle);
+
+  state.rx_filtered.throttle = 1.0f;
+  step(2000);
+  TEST_ASSERT_FLOAT_WITHIN(0.01f, 1.0f, state.throttle);
+
+  state.rx_filtered.throttle = 0.0f;
+  step(3000);
+  TEST_ASSERT_FLOAT_WITHIN(0.01f, 0.0f, state.throttle);
+}
+
+static void test_unpowered_glider_latches_in_air_from_gps_speed() {
+  nav_init();
+  profile.serial.gps = SERIAL_PORT1;
+  set_gps(0.0f, 0.0f, 0.0f, 0.0f);
+  step();
+  state.aux_active = (1U << AUX_ARMING) | (1U << AUX_PREARM) | (1U << AUX_LOITER);
+  step(100);
+  TEST_ASSERT_TRUE(flags.arm_state);
+  TEST_ASSERT_FALSE(flags.in_air);
+
+  // Hand-thrown unpowered glider at zero throttle reaches GPS flight speed.
+  set_gps(0.0f, 0.0f, 0.0f, 12.0f);
+  step(400);
+  TEST_ASSERT_TRUE(flags.in_air);
+  TEST_ASSERT_EQUAL(WING_NAV_LOITER, state.wing_nav_state);
+}
+
 void run_wing_navigation_tests() {
   RUN_TEST(test_loiter_requires_switch_and_flight);
   RUN_TEST(test_loiter_enters_tangentially_on_turn_side);
@@ -2152,4 +2238,8 @@ void run_wing_navigation_tests() {
   RUN_TEST(test_mission_replaced_after_the_mission_ends);
   RUN_TEST(test_mission_replaced_during_gps_loss_is_checked);
   RUN_TEST(test_mission_completed_circle_follows_a_moved_waypoint);
+  RUN_TEST(test_landed_on_hill_disarms_without_motor);
+  RUN_TEST(test_climb_pitches_nose_down_below_stall_speed);
+  RUN_TEST(test_cruise_throttle_stick_biases_base_throttle);
+  RUN_TEST(test_unpowered_glider_latches_in_air_from_gps_speed);
 }

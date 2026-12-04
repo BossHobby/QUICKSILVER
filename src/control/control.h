@@ -50,7 +50,7 @@ typedef enum : uint8_t {
 typedef enum : uint8_t {
   FAILSAFE_OWNER_NONE,
   FAILSAFE_OWNER_MISSION, // the mission continues
-  FAILSAFE_OWNER_RTH,     // multirotor RTH returns
+  FAILSAFE_OWNER_RTH,     // RTH returns (multirotor or wing)
 } failsafe_owner_t;
 
 // Multirotor navigation phases. From NAV_STATE_CLIMB on, navigation owns the
@@ -155,7 +155,6 @@ typedef struct {
   uint8_t failsafe : 1;                 // failsafe warning / recovery is active
   uint8_t failsafe_outputs_blocked : 1; // failsafe has blocked output writes
   uint8_t failsafe_hold : 1;            // airborne stage 1 failsafe levels and holds altitude instead of idling; owned by control
-  uint8_t wing_nav_failsafe : 1;        // wing navigation owns a receiver failsafe; failsafe holds stage 1 with live outputs
 
   // Output overrides and pilot modes.
   uint8_t controls_override : 1;  // will activate rx_override below & will write directly to the motors (motor_test)

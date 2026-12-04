@@ -13,15 +13,22 @@ extern profile_t profile;
 #define OUTLIMIT_FLOAT (profile.pid.small_angle.kp + profile.pid.big_angle.kp)
 #define ANGLE_PID_DTIME_FACTOR 0.0032f
 
-HOT_CODE float angle_pid(int x) {
-  static vec3_t lasterror;
+static vec3_t lasterror;
 
+void angle_pid_reset() {
+  lasterror = {};
+}
+
+HOT_CODE float angle_pid(int x) {
   const float angle_error_abs = fabsf(state.angle_error.axis[x]);
 
   const float timefactor = ANGLE_PID_DTIME_FACTOR * state.looptime_inverse;
   // Navigation targets arrive slower than the control loop. Differentiate
-  // measured rotation during RTH so target steps cannot kick the D term.
-  const float derivative = state.nav_state >= NAV_STATE_CLIMB
+  // measured rotation during navigation or autolaunch so target steps cannot kick the D term.
+  const bool nav_active = state.nav_state >= NAV_STATE_CLIMB ||
+                          state.wing_nav_state != WING_NAV_INACTIVE ||
+                          (flags.arm_state && flags.wing_launch_available && state.wing_launch_state < WING_LAUNCH_DONE);
+  const float derivative = nav_active
       ? -state.gyro.axis[x] * ANGLE_PID_DTIME_FACTOR
       : (state.angle_error.axis[x] - lasterror.axis[x]) * timefactor;
 
