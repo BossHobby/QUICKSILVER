@@ -90,7 +90,8 @@ typedef struct {
   float curvature; // 1/m the leg turns at, positive clockwise; zero on a line
 } nav_leg_position_t;
 
-// Follows nav_route.arc_flown on to the current position.
+// Pure query of where the vehicle is on the leg to the current target, using
+// nav_route.arc_flown as last updated by nav_update_target().
 nav_leg_position_t nav_leg_position();
 
 // The turn at the active mission waypoint onto the leg to the one after it.

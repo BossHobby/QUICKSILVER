@@ -82,6 +82,8 @@ uint16_t mission_crc(const mission_t *m);
 
 // Flight: the mission was replaced over QUIC_RT and is not in flash yet.
 void mission_save_later();
+// USB: clear a pending save once a ground upload/clear has already saved flash.
+void mission_save_clear();
 // Ground maintenance, run by the USB thread: save a replaced mission once the
 // vehicle is disarmed and still.
 void mission_save_update();

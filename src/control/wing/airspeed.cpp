@@ -327,21 +327,20 @@ void wing_airspeed_update() {
   blackbox_set_debug(BBOX_DEBUG_WING, WING_DEBUG_WIND_EAST, (int16_t)constrain(state.wind_speed.east * 100.0f, -32768.0f, 32767.0f));
 }
 
-// Navigation's pitch target, positive nose-down, held down at low airspeed.
-float wing_nav_pitch() {
+// Steepest climb navigation may command at the current measured airspeed,
+// radians positive nose-up (negative below CLIMB_LEVEL_SPEED to pitch the
+// nose down and recover airspeed rather than stall).
+float wing_airspeed_max_climb() {
   const float cruise_speed = profile.navigation.cruise_speed;
   if (!airspeed_measured || cruise_speed <= 0.0f)
-    return wing_nav_command.pitch;
+    return WING_MAX_CLIMB_ANGLE;
   const float ratio = state.airspeed / cruise_speed;
-  float min_pitch;
   if (ratio >= CLIMB_LEVEL_SPEED) {
     const float margin = constrain((ratio - CLIMB_LEVEL_SPEED) / (CLIMB_FULL_SPEED - CLIMB_LEVEL_SPEED), 0.0f, 1.0f);
-    min_pitch = -WING_MAX_CLIMB_ANGLE * margin;
-  } else {
-    const float deficit = constrain((CLIMB_LEVEL_SPEED - ratio) / (CLIMB_LEVEL_SPEED - STALL_GLIDE_SPEED), 0.0f, 1.0f);
-    min_pitch = STALL_GLIDE_ANGLE * deficit;
+    return WING_MAX_CLIMB_ANGLE * margin;
   }
-  return MAX(wing_nav_command.pitch, min_pitch);
+  const float deficit = constrain((CLIMB_LEVEL_SPEED - ratio) / (CLIMB_LEVEL_SPEED - STALL_GLIDE_SPEED), 0.0f, 1.0f);
+  return -STALL_GLIDE_ANGLE * deficit;
 }
 
 COLD_CODE void wing_airspeed_mark_saved() {

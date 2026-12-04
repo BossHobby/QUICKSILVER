@@ -762,11 +762,13 @@ COLD_CODE static void process_mission(quic_t *quic, cbor_value_t *dec) {
       return;
     }
     flash_save();
+    mission_save_clear();
     break;
   }
   case QUIC_MISSION_CLEAR:
     mission = {};
     flash_save();
+    mission_save_clear();
     break;
   default:
     quic_errorf(QUIC_CMD_MISSION, "INVALID CMD %d", cmd);

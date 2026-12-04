@@ -452,8 +452,12 @@ static float starved_climb_angle_deg(float cruise_speed) {
   TEST_ASSERT_EQUAL(WING_NAV_LOITER, state.wing_nav_state);
   TEST_ASSERT_TRUE(flags.wind_valid);
   TEST_ASSERT_FLOAT_WITHIN(0.5f, 15.0f, state.airspeed);
-  // Navigation asks for the whole climb either way, and at least the throttle for it.
-  TEST_ASSERT_FLOAT_WITHIN(0.1f, 20.0f, -wing_nav_command.pitch * RADTODEG);
+  // Navigation limits its pitch at low airspeed while keeping climb throttle up.
+  const float ratio = 15.0f / cruise_speed;
+  const float expected_pitch = ratio >= 0.6f
+                                   ? 20.0f * constrain((ratio - 0.6f) / 0.2f, 0.0f, 1.0f)
+                                   : -5.0f * constrain((0.6f - ratio) / 0.15f, 0.0f, 1.0f);
+  TEST_ASSERT_FLOAT_WITHIN(0.5f, expected_pitch, -wing_nav_command.pitch * RADTODEG);
   TEST_ASSERT_TRUE(state.throttle >= profile.navigation.cruise_throttle + 0.3f - 0.01f);
   // The pitch of the attitude target, positive nose-down.
   return -asinf(state.stick_vector.pitch) * RADTODEG;
@@ -2150,6 +2154,139 @@ static void test_unpowered_glider_latches_in_air_from_gps_speed() {
   TEST_ASSERT_EQUAL(WING_NAV_LOITER, state.wing_nav_state);
 }
 
+// Guided HOLD issued while AUX_MISSION loiters on an empty mission must keep
+// the fractional entry altitude rather than wiping hold_exact on request change.
+static void test_guided_hold_from_empty_mission_loiter_keeps_exact_altitude() {
+  mission = {};
+  fly_mission();
+  scripted_altitude = 50.45f;
+  scripted_climb = 0.0f;
+  step(500);
+  TEST_ASSERT_EQUAL(WING_NAV_LOITER, state.wing_nav_state);
+  TEST_ASSERT_TRUE(flags.guided_ready);
+
+  nav_command_t hold = {.type = NAV_COMMAND_HOLD, .id = 1};
+  TEST_ASSERT_EQUAL(NAV_RESULT_OK, nav_command_apply(&hold));
+  step(1000);
+  TEST_ASSERT_EQUAL(WING_NAV_MISSION_HOLD, state.wing_nav_state);
+  // At 50.45 m, pitch stays level; at the rounded 50.0 m it would pitch up.
+  TEST_ASSERT_FLOAT_WITHIN(0.5f * DEGTORAD, 0.0f, wing_nav_command.pitch);
+  scripted_altitude = 50.0f;
+  step(500);
+  TEST_ASSERT_TRUE(wing_nav_command.pitch < -0.5f * DEGTORAD);
+}
+
+// Holding pitch down at low airspeed must not wind up the altitude integrator
+// so that recovering airspeed at target altitude pops the nose up.
+static void test_airspeed_climb_limit_does_not_wind_up_altitude_integral() {
+  profile.navigation.cruise_speed = 25.0f; // 15 m/s is 0.6 of cruise -> 0 deg climb ceiling
+  state.looptime = 0.01f;
+  fly(1U << AUX_LOITER);
+  scripted_altitude = 50.0f;
+  step(100);
+  scripted_climb = -1.5f;
+  fly_loiter_circle(profile.navigation.loiter_radius);
+  state.gyro.yaw = 15.0f / profile.navigation.loiter_radius;
+  step(20000);
+  TEST_ASSERT_TRUE(flags.wind_valid);
+  TEST_ASSERT_FLOAT_WITHIN(0.5f, 0.0f, -wing_nav_command.pitch * RADTODEG);
+
+  // Recover airspeed to cruise right at target altitude: pitch must stay level.
+  profile.navigation.cruise_speed = 15.0f;
+  scripted_altitude = 50.0f;
+  scripted_climb = 0.0f;
+  step(500);
+  TEST_ASSERT_FLOAT_WITHIN(1.0f, 0.0f, -wing_nav_command.pitch * RADTODEG);
+}
+
+// Losing GPS while already circling home must keep banking near home rather
+// than flying straight away on the last bearing for 10 s.
+static void test_rth_home_gps_loss_banks_instead_of_flying_away() {
+  fly(1U << AUX_RETURN_TO_HOME);
+  step(500);
+  TEST_ASSERT_EQUAL(WING_NAV_RTH_HOME, state.wing_nav_state);
+
+  state.heading_confidence = 1.0f;
+  state.gps_health.lock = false;
+  step(100);
+  TEST_ASSERT_EQUAL(WING_NAV_LOITER_BANK, state.wing_nav_state);
+}
+
+// RTH engaged from manual flight shortly after losing GPS uses the remaining
+// IMU-heading return window when heading confidence is good.
+static void test_rth_from_manual_uses_recent_gps_heading() {
+  fly_north_of_home(200.0f);
+  state.heading_confidence = 1.0f;
+  state.heading = 90.0f; // East, home is south -> turn right
+  state.gps_health.lock = false;
+  // Receiver continues sending 10 Hz NAV-PVT frames without a lock.
+  for (int i = 0; i < 10; i++) {
+    step(100);
+    state.gps_last_update_ms = time_millis();
+  }
+  state.aux_active |= 1U << AUX_RETURN_TO_HOME;
+  step(2000);
+  TEST_ASSERT_EQUAL(WING_NAV_RTH_HEADING, state.wing_nav_state);
+  TEST_ASSERT_FLOAT_WITHIN(0.1f, profile.navigation.max_bank_angle, roll_command_deg());
+
+  // After the remaining ~7 s of the 10 s window, fall back to a constant bank.
+  step(7500);
+  TEST_ASSERT_EQUAL(WING_NAV_LOITER_BANK, state.wing_nav_state);
+
+  // Manual flight past the 10 s timeout with ongoing no-lock frames must not
+  // restart RTH_HEADING on a stale home bearing.
+  state.aux_active &= ~(1U << AUX_RETURN_TO_HOME);
+  for (int i = 0; i < 20; i++) {
+    step(100);
+    state.heading_confidence = 1.0f;
+    state.gps_last_update_ms = time_millis();
+  }
+  state.aux_active |= 1U << AUX_RETURN_TO_HOME;
+  step(100);
+  TEST_ASSERT_EQUAL(WING_NAV_LOITER_BANK, state.wing_nav_state);
+}
+
+// Switching early at a PASS waypoint onto a tight arc from across the chord
+// bisector must neither skip the arc nor require an extra 360 deg orbit.
+static void test_mission_early_pass_switch_does_not_skip_tight_arc() {
+  const float lon_scale = METERS_PER_DEGREE_LAT * cosf(ORIGIN.lat * 1e-7f * DEGTORAD);
+  mission = {
+      .count = 2,
+      .end_action = MISSION_END_HOLD,
+      .waypoints = {
+          {.coord = ORIGIN, .altitude = 50, .type = MISSION_WAYPOINT_PASS},
+          {.coord = {.lon = ORIGIN.lon + (int32_t)lrintf(50.0f / lon_scale * 1e7f), .lat = ORIGIN.lat}, .altitude = 110, .arc = 180},
+      },
+  };
+  // Approach WP0 from the east so the early PASS switch (~33 m radius at 15 m/s)
+  // occurs east of the 25 m radius arc center (0, 25).
+  nav_init();
+  profile.serial.gps = SERIAL_PORT1;
+  set_gps(5.0f, 150.0f, 0.0f, -15.0f);
+  step();
+  state.aux_active = (1U << AUX_ARMING) | (1U << AUX_PREARM);
+  step();
+  state.rx_filtered.throttle = 0.5f;
+  step();
+  state.aux_active |= 1U << AUX_MISSION;
+  fly_track(5.0f, 150.0f, 5.0f, 30.0f);
+  // Early PASS arrival switched onto WP1's 180 deg arc without skipping it.
+  TEST_ASSERT_EQUAL_UINT8(1, state.mission_index);
+  TEST_ASSERT_EQUAL(WING_NAV_MISSION, state.wing_nav_state);
+
+  // Crossing west of the center to WP0 and flying the northern semicircle must
+  // interpolate altitude and arrive on the first lap rather than an extra orbit.
+  fly_track(5.0f, 30.0f, 5.0f, 0.0f);
+  set_gps(25.0f, 25.0f, 0.0f, 15.0f);
+  fly_circle(0.0f, 25.0f);
+  step(200);
+  TEST_ASSERT_EQUAL(WING_NAV_MISSION, state.wing_nav_state);
+  float rate = 0.0f;
+  TEST_ASSERT_FLOAT_WITHIN(6.0f, 80.0f, nav_route_altitude(110.0f, &rate));
+  step(3000);
+  TEST_ASSERT_EQUAL(WING_NAV_MISSION_HOLD, state.wing_nav_state);
+}
+
 void run_wing_navigation_tests() {
   RUN_TEST(test_loiter_requires_switch_and_flight);
   RUN_TEST(test_loiter_enters_tangentially_on_turn_side);
@@ -2242,4 +2379,9 @@ void run_wing_navigation_tests() {
   RUN_TEST(test_climb_pitches_nose_down_below_stall_speed);
   RUN_TEST(test_cruise_throttle_stick_biases_base_throttle);
   RUN_TEST(test_unpowered_glider_latches_in_air_from_gps_speed);
+  RUN_TEST(test_guided_hold_from_empty_mission_loiter_keeps_exact_altitude);
+  RUN_TEST(test_airspeed_climb_limit_does_not_wind_up_altitude_integral);
+  RUN_TEST(test_rth_home_gps_loss_banks_instead_of_flying_away);
+  RUN_TEST(test_rth_from_manual_uses_recent_gps_heading);
+  RUN_TEST(test_mission_early_pass_switch_does_not_skip_tight_arc);
 }

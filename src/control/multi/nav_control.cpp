@@ -121,10 +121,15 @@ void nav_altitude_start(float throttle) {
   const float throttle_max = nav_throttle_max();
   nav_alt.throttle_command = constrain(throttle, throttle_min, throttle_max);
   // Infer hover from the applied throttle and the acceleration it produces
-  // (thrust ~ throttle), so a dive does not read as a low hover.
-  const float accel_ratio = constrain(vec3_dot(state.accel, state.GEstG) / (ACC_1G * ACC_1G), 0.5f, 1.5f);
+  // (thrust ~ throttle), so a dive does not read as a low hover. A saturated
+  // load factor (dive or punchout) biases that estimate, so keep a learned
+  // hover then as well as when the two agree.
+  const float raw_accel_ratio = vec3_dot(state.accel, state.GEstG) / (ACC_1G * ACC_1G);
+  const float accel_ratio = constrain(raw_accel_ratio, 0.5f, 1.5f);
   const float hover = constrain(throttle * nav_tilt() / accel_ratio, throttle_min, throttle_max);
-  if (nav_hover_learned() && fabsf(state.hover_throttle - hover) <= HOVER_LEARN_MAX_ERROR) {
+  const bool inference_saturated = raw_accel_ratio < 0.5f || raw_accel_ratio > 1.5f ||
+                                   throttle <= HOVER_LEARN_THROTTLE_MIN || throttle >= HOVER_LEARN_THROTTLE_MAX;
+  if (nav_hover_learned() && (inference_saturated || fabsf(state.hover_throttle - hover) <= HOVER_LEARN_MAX_ERROR)) {
     // A learned hover that agrees with the takeover is the steadier trim.
     nav_alt.integral = 0.0f;
   } else {
@@ -267,11 +272,27 @@ void nav_update_velocity_control(vec2_t request, bool moving_away, float authori
   const vec2_t p = VEL_KP * (error - along * p_reduction) + trim.drag_trim * desired + accel_tilt * horizontal.desired_accel;
   // Cruise drag into a headwind can need most of the tilt: the trim may use
   // all of it rather than leaving the proportional term a standing error.
-  vec2_t integral = horizontal.integral + VEL_KI * dt * (error - along * i_reduction);
-  integral *= MIN(1.0f, max_angle / MAX(vec2_magnitude(integral), 0.001f));
-  const vec2_t candidate = p + integral;
-  if (!moving_away && (vec2_magnitude(candidate) <= max_angle || vec2_dot(candidate, error) < 0.0f))
-    horizontal.integral = integral;
+  // When total tilt saturates but proportional demand leaves headroom,
+  // project out only the outward radial share so cross-track wind still trims;
+  // when proportional demand alone saturates tilt, only unwind.
+  if (!moving_away) {
+    vec2_t step = VEL_KI * dt * (error - along * i_reduction);
+    const vec2_t candidate = p + horizontal.integral + step;
+    const float candidate_mag = vec2_magnitude(candidate);
+    bool apply = candidate_mag <= max_angle || vec2_dot(candidate, step) < 0.0f;
+    if (!apply && vec2_magnitude(p) < max_angle) {
+      const vec2_t radial = candidate * (1.0f / candidate_mag);
+      const float outward = vec2_dot(step, radial);
+      if (outward > 0.0f)
+        step = step - radial * outward;
+      apply = true;
+    }
+    if (apply) {
+      vec2_t integral = horizontal.integral + step;
+      integral *= MIN(1.0f, max_angle / MAX(vec2_magnitude(integral), 0.001f));
+      horizontal.integral = integral;
+    }
+  }
   if (cruise > 0.0f && !moving_away && fabsf(along_error) < DRAG_LEARN_ERROR) {
     // Move the along-track trim into the drag trim; the total tilt is unchanged.
     const float along_integral = vec2_dot(horizontal.integral, along);

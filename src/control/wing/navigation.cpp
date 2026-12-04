@@ -6,6 +6,7 @@
 #include "control/control.h"
 #include "control/mission.h"
 #include "control/navigation.h"
+#include "control/wing/airspeed.h"
 #include "core/profile.h"
 #include "driver/time.h"
 #include "io/blackbox.h"
@@ -94,10 +95,12 @@ static struct {
   nav_request_t request;     // previous update's request; a new one latches its own altitude target
   float speed;               // horizontal speed of the estimated velocity, m/s, updated while GPS is valid
   uint32_t flying_ms;        // latest update that showed flight, or had no GPS lock to show a landing
+  uint32_t gps_valid_ms;     // latest armed update with flags.gps_valid
   uint32_t gps_lost_ms;      // start of the IMU-heading return
   uint32_t descend_ms;       // start of the failsafe glide
   uint32_t waypoint_hold_ms; // start of circling a waypoint for its hold time
   float airspeed_throttle;   // throttle added to regain the cruise airspeed
+  bool gps_seen;             // flags.gps_valid was seen since arming
   bool mission_held;         // mission switch on since before navigation was available, other than through a finished launch
   bool mission_requested;    // the switches requested the mission in the latest update
 } nav;
@@ -449,13 +452,15 @@ static void nav_mission_advance(float max_bank, uint32_t now_ms) {
 // Holds the target latched when the barometer first becomes usable for this
 // request. target_rate is how fast a moving target changes, m/s, flown ahead
 // of the error as in multirotor altitude control. Returns the climb angle in
-// radians, positive nose-up.
-static float altitude_climb_angle(nav_request_t request, float entry_target, float target_rate, float dt) {
+// radians, positive nose-up; throttle_climb receives the unconstrained climb
+// demand for throttle feedforward so airspeed-limited climbs still add power.
+static float altitude_climb_angle(nav_request_t request, float entry_target, float target_rate, float dt, float *throttle_climb) {
   if (!flags.altitude_valid) {
     // Loiter and cruise relatch the altitude reached; a return keeps its target.
     if (request == NAV_REQUEST_LOITER || request == NAV_REQUEST_CRUISE)
       altitude.target_valid = false;
     altitude.integral = 0.0f;
+    *throttle_climb = 0.0f;
     return 0.0f;
   }
   if (!altitude.target_valid) {
@@ -464,23 +469,30 @@ static float altitude_climb_angle(nav_request_t request, float entry_target, flo
     altitude.integral = 0.0f;
   }
 
+  const float max_climb = wing_airspeed_max_climb();
+  const float integral_max = MAX(max_climb, 0.0f);
   const float rate = constrain(ALT_POSITION_KP * (altitude.target - state.altitude) + target_rate, -ALT_MAX_SINK_RATE, ALT_MAX_CLIMB_RATE);
   const float rate_error = rate - state.velocity.up;
   const float proportional = ALT_RATE_KP * rate_error;
   const float integral = altitude.integral + ALT_RATE_KI * rate_error * dt;
   const float angle = proportional + integral;
-  // Stop integrating into a saturated climb or dive.
-  if ((angle < WING_MAX_CLIMB_ANGLE || rate_error < 0.0f) && (angle > -ALT_MAX_DIVE_ANGLE || rate_error > 0.0f))
-    altitude.integral = constrain(integral, -ALT_MAX_DIVE_ANGLE, WING_MAX_CLIMB_ANGLE);
+  // Stop integrating into a saturated climb or dive, including the airspeed
+  // ceiling, and keep the trim below a falling ceiling so airspeed recovery
+  // does not pop the nose up.
+  if ((angle < max_climb || rate_error < 0.0f) && (angle > -ALT_MAX_DIVE_ANGLE || rate_error > 0.0f))
+    altitude.integral = constrain(integral, -ALT_MAX_DIVE_ANGLE, integral_max);
+  altitude.integral = MIN(altitude.integral, integral_max);
 
   blackbox_set_debug(BBOX_DEBUG_NAVIGATION, 6, (int16_t)constrain((altitude.target - state.altitude) * 10.0f, -32768.0f, 32767.0f)); // dm
-  return constrain(proportional + altitude.integral, -ALT_MAX_DIVE_ANGLE, WING_MAX_CLIMB_ANGLE);
+  const float demand = proportional + altitude.integral;
+  *throttle_climb = constrain(demand, -ALT_MAX_DIVE_ANGLE, WING_MAX_CLIMB_ANGLE);
+  return constrain(demand, -ALT_MAX_DIVE_ANGLE, max_climb);
 }
 
 // Pitch stick commands a climb rate and releasing it holds the altitude
 // reached, as in ArduPlane's FBWB. Without a barometer it commands the climb
 // angle directly. Returns the climb angle in radians, positive nose-up.
-static float cruise_climb_angle(float dt) {
+static float cruise_climb_angle(float dt, float *throttle_climb) {
   // The pitch stick is positive nose-down, like attitude targets.
   const float stick = -state.rx_filtered.pitch;
   const bool climbing = fabsf(stick) > CRUISE_STICK_CENTER;
@@ -493,10 +505,12 @@ static float cruise_climb_angle(float dt) {
   }
   cruise.climbing = climbing;
 
-  const float hold = altitude_climb_angle(NAV_REQUEST_CRUISE, state.altitude, 0.0f, dt);
+  const float hold = altitude_climb_angle(NAV_REQUEST_CRUISE, state.altitude, 0.0f, dt, throttle_climb);
   if (altitude.target_valid)
     return hold;
-  return stick * (stick > 0.0f ? WING_MAX_CLIMB_ANGLE : ALT_MAX_DIVE_ANGLE);
+  const float demand = stick * (stick > 0.0f ? WING_MAX_CLIMB_ANGLE : ALT_MAX_DIVE_ANGLE);
+  *throttle_climb = demand;
+  return MIN(demand, wing_airspeed_max_climb());
 }
 
 // At rest on the ground: before takeoff, or landed and still armed. in_air
@@ -554,8 +568,10 @@ static nav_request_t nav_request(uint32_t now_ms) {
       request = NAV_REQUEST_CRUISE;
   }
 
-  if (!flags.arm_state)
+  if (!flags.arm_state) {
     nav_route = {};
+    nav.gps_seen = false;
+  }
   const bool requested = request == NAV_REQUEST_MISSION;
   if (requested && !nav.mission_requested) {
     nav_route.index = nav_route_resume();
@@ -616,10 +632,17 @@ static wing_nav_state_t nav_next_state(nav_request_t request, uint32_t now_ms) {
   }
 
   if (returning && state.heading_confidence >= NAV_MIN_HEADING_CONFIDENCE) {
-    // GPS lost on a mission also heads home on the IMU heading.
-    if (previous == WING_NAV_RTH_RETURN || previous == WING_NAV_RTH_HOME ||
+    // GPS lost while flying home or on a mission heads home on the IMU
+    // heading. Already circling home, stay in a bank turn rather than flying
+    // straight past it; a recent fix from manual flight uses its remaining time.
+    if (previous == WING_NAV_RTH_RETURN ||
         previous == WING_NAV_MISSION || previous == WING_NAV_MISSION_HOLD || previous == WING_NAV_MISSION_TAKEOFF) {
       nav.gps_lost_ms = now_ms;
+      return WING_NAV_RTH_HEADING;
+    }
+    if (previous == WING_NAV_INACTIVE && nav.gps_seen && now_ms - nav.gps_valid_ms < RTH_HEADING_TIMEOUT_MS &&
+        state.home_distance > profile.navigation.loiter_radius) {
+      nav.gps_lost_ms = nav.gps_valid_ms;
       return WING_NAV_RTH_HEADING;
     }
     if (previous == WING_NAV_RTH_HEADING && now_ms - nav.gps_lost_ms < RTH_HEADING_TIMEOUT_MS)
@@ -676,23 +699,26 @@ static float nav_roll(wing_nav_state_t next) {
     const float sin_nu = l1_sin_nu(vec2_cross(vel, home), vec2_dot(vel, home), MAX(nav.speed * vec2_magnitude(home), 1e-3f));
     return atan2approx_rad(l1_lateral_accel(sin_nu, nav.speed), GRAVITY);
   }
-  case WING_NAV_RTH_HEADING:
+  case WING_NAV_RTH_HEADING: {
     // Last home bearing and ground speed, steered on the GPS-aided IMU heading.
-    return atan2approx_rad(waypoint_lateral_accel(state.home_bearing * DEGTORAD, state.heading * DEGTORAD, nav.speed), GRAVITY);
+    const float speed = nav.speed > 0.1f ? nav.speed : MAX(state.airspeed, profile.navigation.cruise_speed);
+    return atan2approx_rad(waypoint_lateral_accel(state.home_bearing * DEGTORAD, state.heading * DEGTORAD, speed), GRAVITY);
+  }
   default:
     return loiter_direction() * FALLBACK_BANK;
   }
 }
 
 // Climb angle in radians, positive nose-up.
-static float nav_climb_angle(nav_request_t request, wing_nav_state_t next, float dt) {
+static float nav_climb_angle(nav_request_t request, wing_nav_state_t next, float dt, float *throttle_climb) {
   if (next == WING_NAV_DESCEND) {
     // A powered descent cannot detect touchdown with GPS and barometer absent.
     // Glide with the motor stopped; do not demand a sink rate that needs power.
+    *throttle_climb = -DESCEND_GLIDE_ANGLE;
     return -DESCEND_GLIDE_ANGLE;
   }
   if (request == NAV_REQUEST_CRUISE)
-    return cruise_climb_angle(dt);
+    return cruise_climb_angle(dt, throttle_climb);
   if (request == NAV_REQUEST_MISSION) {
     // Circling a waypoint holds its altitude; a leg changes it evenly, from
     // where the barometer first gives this request an altitude, along the
@@ -706,10 +732,10 @@ static float nav_climb_angle(nav_request_t request, wing_nav_state_t next, float
                                       : target.altitude;
     if (altitude.target_valid && !(altitude.hold_exact && route == ROUTE_GUIDED_ARRIVED))
       altitude.target = target_altitude;
-    return altitude_climb_angle(request, target_altitude, leg_rate, dt);
+    return altitude_climb_angle(request, target_altitude, leg_rate, dt, throttle_climb);
   }
   // Loiter holds the altitude it starts at; a return climbs by rth_altitude first.
-  return altitude_climb_angle(request, state.altitude + (nav_returning(request) ? MAX(profile.navigation.rth_altitude, 0.0f) : 0.0f), 0.0f, dt);
+  return altitude_climb_angle(request, state.altitude + (nav_returning(request) ? MAX(profile.navigation.rth_altitude, 0.0f) : 0.0f), 0.0f, dt, throttle_climb);
 }
 
 // The pilot grants ground station commands with the mission switch, which
@@ -740,8 +766,9 @@ nav_command_result_t nav_command_apply(nav_command_t *cmd) {
   }
   case NAV_COMMAND_HOLD:
     nav_route.guided = {.coord = state.position, .altitude = (int16_t)lroundf(state.altitude)};
-    if (altitude.target_valid) {
+    if (flags.altitude_valid) {
       altitude.target = state.altitude;
+      altitude.target_valid = true;
       altitude.hold_exact = true;
     }
     route = ROUTE_GUIDED_ARRIVED;
@@ -837,11 +864,17 @@ void nav_update_wing(float dt) {
   // waypoints. A manual RTH that continues as failsafe RTH keeps its target.
   const bool was_returning = nav.request == NAV_REQUEST_RTH || nav.request == NAV_REQUEST_FAILSAFE;
   const bool is_returning = request == NAV_REQUEST_RTH || request == NAV_REQUEST_FAILSAFE;
-  if (request != nav.request && !(was_returning && is_returning)) {
+  const bool keep_hold = request == NAV_REQUEST_MISSION && altitude.hold_exact && route == ROUTE_GUIDED_ARRIVED;
+  if (request != nav.request && !(was_returning && is_returning) && !keep_hold) {
     altitude.target_valid = false;
     altitude.hold_exact = false;
   }
   nav.request = request;
+  if (flags.arm_state && flags.gps_valid) {
+    nav.gps_seen = true;
+    nav.gps_valid_ms = now_ms;
+    nav.speed = vec2_magnitude(vec3_horizontal(state.velocity));
+  }
   flags.mission_engaged = false;
   if (request == NAV_REQUEST_NONE) {
     state.wing_nav_state = WING_NAV_INACTIVE;
@@ -859,8 +892,6 @@ void nav_update_wing(float dt) {
     wing_nav_command.throttle = state.throttle;
     nav.airspeed_throttle = 0.0f;
   }
-  if (flags.gps_valid)
-    nav.speed = vec2_magnitude(vec3_horizontal(state.velocity));
 
   // Circling a guided target or the completed route waits for a new target.
   const bool settled = route == ROUTE_GUIDED_ARRIVED || (route == ROUTE_FLYING && nav_route.complete);
@@ -877,13 +908,13 @@ void nav_update_wing(float dt) {
     nav_enter_state(next, now_ms);
 
   const float roll = constrain(nav_roll(next), -max_bank, max_bank);
-  const float climb_angle = nav_climb_angle(request, next, dt);
+  float throttle_climb = 0.0f;
+  const float climb_angle = nav_climb_angle(request, next, dt, &throttle_climb);
   wing_nav_command.roll = slew(wing_nav_command.roll, roll, BANK_SLEW_RATE * dt);
-  // Attitude pitch targets are positive nose-down. Wing control holds the
-  // nose down at low airspeed; the throttle still follows the climb the
-  // altitude asks for.
+  // Attitude pitch targets are positive nose-down. Navigation limits the
+  // climb angle at low airspeed while throttle still follows the climb demand.
   wing_nav_command.pitch = slew(wing_nav_command.pitch, -climb_angle, PITCH_SLEW_RATE * dt);
-  const float climb_throttle = nav_base_throttle(request) + WING_THROTTLE_PER_CLIMB_DEG * climb_angle * RADTODEG;
+  const float climb_throttle = nav_base_throttle(request) + WING_THROTTLE_PER_CLIMB_DEG * throttle_climb * RADTODEG;
   const float throttle = constrain(climb_throttle + airspeed_throttle(next, dt), 0.0f, 1.0f);
   wing_nav_command.throttle = next == WING_NAV_DESCEND ? 0.0f : slew(wing_nav_command.throttle, throttle, THROTTLE_SLEW_RATE * dt);
 

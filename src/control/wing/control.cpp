@@ -191,7 +191,7 @@ static void wing_calc_stabilized(wing_mode_t mode, bool launch_stabilized) {
     // Until cruise locks its course, the pilot banks and yaws as in Level.
     const bool steer = state.wing_nav_state == WING_NAV_CRUISE_STEER || state.wing_nav_state == WING_NAV_CRUISE_NO_GPS;
     const float roll = steer ? state.rx_filtered.roll * profile.rate.level_max_angle * DEGTORAD : wing_nav_command.roll;
-    state.angle_error = input_angle_vector(roll, wing_nav_pitch());
+    state.angle_error = input_angle_vector(roll, wing_nav_command.pitch);
     state.setpoint = (vec3_t){{angle_pid(0), angle_pid(1), steer ? input_rates_calc().yaw : 0.0f}} + wing_turn_rates();
   } else {
     angle_pid_reset();
