@@ -159,6 +159,10 @@ void mission_save_later() {
   save_pending.store(true, std::memory_order_relaxed);
 }
 
+void mission_save_clear() {
+  save_pending.store(false, std::memory_order_relaxed);
+}
+
 void mission_save_update() {
   if (!save_pending.load(std::memory_order_relaxed))
     return;
