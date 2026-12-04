@@ -283,6 +283,42 @@ static void fly_gps(float bank, float airspeed, float wind_north, float wind_eas
   }
   start_heading = fmodf(start_heading + turn_rate * loops * state.looptime, 2.0f * M_PI_F);
 }
+// A half loop reverses the nose while steep pitch pauses the heading
+// integration. The kept wind must go on giving the airspeed, not read the
+// reversed flight as flying backward.
+static void test_wind_gives_airspeed_after_half_loop() {
+  state.looptime = 0.002f;
+  arm();
+  fly_gps(30.0f * DEGTORAD, 15.0f, 5.0f, -3.0f, 30.0f);
+  TEST_ASSERT_TRUE(flags.wind_valid);
+  const float heading = atan2f(state.gps_velocity.east + 3.0f, state.gps_velocity.north - 5.0f) + M_PI_F;
+
+  state.attitude.roll = 0.0f;
+  state.GEstG = {{0.0f, 0.0f, 1.0f}};
+  state.gyro = {};
+  const int fix_loops = (int)(0.1f / state.looptime);
+  for (int i = 0; i < 3000; i++) {
+    // One second over the top, then level on the opposite heading.
+    state.attitude.pitch = i < 500 ? -80.0f * DEGTORAD : 0.0f;
+    time_test_advance_us((uint32_t)(state.looptime * 1e6f));
+    if (i % fix_loops == 0) {
+      if (i >= 500) {
+        state.gps_velocity.north = 15.0f * cosf(heading) + 5.0f;
+        state.gps_velocity.east = 15.0f * sinf(heading) - 3.0f;
+        state.gps_speed = vec2_magnitude(vec3_horizontal(state.gps_velocity));
+      }
+      state.gps_last_update_ms = time_millis();
+    }
+    control();
+    if (i >= 500) {
+      TEST_ASSERT_TRUE(flags.wind_valid);
+      TEST_ASSERT_FLOAT_WITHIN(1.0f, 15.0f, state.airspeed);
+    }
+  }
+  TEST_ASSERT_FLOAT_WITHIN(0.6f, 5.0f, state.wind_speed.north);
+  TEST_ASSERT_FLOAT_WITHIN(0.6f, -3.0f, state.wind_speed.east);
+}
+
 static void test_airspeed_follows_gps_and_wind_once_turns_show_the_wind() {
   state.looptime = 0.002f;
   arm();
@@ -884,6 +920,7 @@ int main() {
   RUN_TEST(test_autotrim_captures_slow_nose_high_flight);
   RUN_TEST(test_failsafe_stops_surfaces_at_trimmed_center);
   RUN_TEST(test_wind_rejects_degraded_gps_and_survives_steep_pitch);
+  RUN_TEST(test_wind_gives_airspeed_after_half_loop);
   run_wing_safety_tests();
   run_wing_navigation_tests();
   const int result = UNITY_END();

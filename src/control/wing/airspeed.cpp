@@ -205,8 +205,9 @@ __attribute__((noinline)) static void wing_correct_wind(uint32_t gps_ms) {
 // Correct the wind with each GPS fix in flight. Without fixes it keeps its
 // estimate; on the ground and through autolaunch it starts over. Beyond
 // WING_TURN_PITCH_LIMIT earth heading rate is singular, so pause integration
-// and inflate only the heading-offset variance on recovery instead of
-// discarding the converged wind vector.
+// and keep the converged wind vector. The nose may have turned any amount
+// meanwhile, a half loop reverses it: on recovery take it from the air
+// velocity the kept wind leaves, as at the start.
 static void wing_update_wind() {
   if (!flags.in_air || wing_launch_in_progress()) {
     wind.state = WIND_STOPPED;
@@ -220,8 +221,16 @@ static void wing_update_wind() {
     return;
   }
   if (wind.state == WIND_PAUSED) {
+    if (!wing_gps_velocity_fresh())
+      return;
+    const float north = state.gps_velocity.north - wind.x[0];
+    const float east = state.gps_velocity.east - wind.x[1];
+    wind.x[2] = wrap_rad(atan2approx_rad(east, north) - wind.heading);
+    wind.p[0][2] = wind.p[2][0] = wind.p[1][2] = wind.p[2][1] = 0.0f;
+    wind.p[2][2] = WIND_INITIAL_HEADING_SIGMA * WIND_INITIAL_HEADING_SIGMA;
+    wind.airspeed = sqrtf(north * north + east * east);
+    wind.heading_change = 0.0f;
     wind.state = WIND_RUNNING;
-    wind.p[2][2] = MAX(wind.p[2][2], WIND_INITIAL_HEADING_SIGMA * WIND_INITIAL_HEADING_SIGMA);
   }
   wind.heading_change += wing_heading_rate() * state.looptime;
 
@@ -327,21 +336,20 @@ void wing_airspeed_update() {
   blackbox_set_debug(BBOX_DEBUG_WING, WING_DEBUG_WIND_EAST, (int16_t)constrain(state.wind_speed.east * 100.0f, -32768.0f, 32767.0f));
 }
 
-// Navigation's pitch target, positive nose-down, held down at low airspeed.
-float wing_nav_pitch() {
+// Steepest climb navigation may command at the current measured airspeed,
+// radians positive nose-up (negative below CLIMB_LEVEL_SPEED to pitch the
+// nose down and recover airspeed rather than stall).
+float wing_airspeed_max_climb() {
   const float cruise_speed = profile.navigation.cruise_speed;
   if (!airspeed_measured || cruise_speed <= 0.0f)
-    return wing_nav_command.pitch;
+    return WING_MAX_CLIMB_ANGLE;
   const float ratio = state.airspeed / cruise_speed;
-  float min_pitch;
   if (ratio >= CLIMB_LEVEL_SPEED) {
     const float margin = constrain((ratio - CLIMB_LEVEL_SPEED) / (CLIMB_FULL_SPEED - CLIMB_LEVEL_SPEED), 0.0f, 1.0f);
-    min_pitch = -WING_MAX_CLIMB_ANGLE * margin;
-  } else {
-    const float deficit = constrain((CLIMB_LEVEL_SPEED - ratio) / (CLIMB_LEVEL_SPEED - STALL_GLIDE_SPEED), 0.0f, 1.0f);
-    min_pitch = STALL_GLIDE_ANGLE * deficit;
+    return WING_MAX_CLIMB_ANGLE * margin;
   }
-  return MAX(wing_nav_command.pitch, min_pitch);
+  const float deficit = constrain((CLIMB_LEVEL_SPEED - ratio) / (CLIMB_LEVEL_SPEED - STALL_GLIDE_SPEED), 0.0f, 1.0f);
+  return -STALL_GLIDE_ANGLE * deficit;
 }
 
 COLD_CODE void wing_airspeed_mark_saved() {

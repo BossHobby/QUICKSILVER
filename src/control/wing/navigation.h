@@ -15,8 +15,8 @@ static constexpr float WING_THROTTLE_PER_CLIMB_DEG = 0.015f;
 static constexpr float WING_SPEED_SCALE_MIN = 0.6f;
 static constexpr float WING_SPEED_SCALE_MAX = 1.25f;
 
-// The steepest climb navigation commands, radians nose-up. Wing control
-// lowers it while a measured airspeed is low.
+// The steepest climb navigation commands, radians nose-up. Navigation lowers
+// it while a measured airspeed is low.
 static constexpr float WING_MAX_CLIMB_ANGLE = 20.0f * DEGTORAD;
 
 // Attitude and throttle targets from wing navigation, updated at the 10 ms

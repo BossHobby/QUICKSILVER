@@ -1280,6 +1280,7 @@ void test_navigation_touchdown_glitch_does_not_hold_the_ground(void) {
 static void sim_horizontal(float heading_confidence, uint32_t glitch_ms, float *worst_error, float *worst_glitch) {
   navigation_test_setup();
   time_test_set_us(1000000);
+  flags.in_air = 1;
   state.heading_confidence = heading_confidence;
   state.gps_horizontal_accuracy = 1;
   state.gps_speed_accuracy = 0.2f;
@@ -2991,6 +2992,180 @@ void test_navigation_guided_link_acknowledges_resends_once(void) {
   TEST_ASSERT_EQUAL_UINT8(NAV_RESULT_OK, guided_status_result(status));
 }
 
+// Ground-station RTH must leave POSHOLD instead of treating POSHOLD's
+// NAV_TARGET_HOME as an already-active return.
+void test_navigation_guided_rth_leaves_poshold(void) {
+  const uint32_t mission_switch = 1U << AUX_MISSION;
+  const uint32_t poshold_switch = 1U << AUX_POSHOLD;
+  mission_test_airborne(12);
+  mission.count = 0;
+  guided_nav_update();
+  state.aux_active = poshold_switch;
+  guided_nav_update();
+  TEST_ASSERT_EQUAL(NAV_STATE_POSHOLD, state.nav_state);
+
+  // Turning on the mission switch with an empty mission grants guided control
+  // while keeping POSHOLD active.
+  state.aux_active = poshold_switch | mission_switch;
+  guided_nav_update();
+  TEST_ASSERT_EQUAL(NAV_STATE_POSHOLD, state.nav_state);
+  TEST_ASSERT_TRUE(flags.guided_ready);
+
+  nav_command_t rth = {.type = NAV_COMMAND_RTH, .id = 1};
+  TEST_ASSERT_EQUAL(NAV_RESULT_OK, nav_command_apply(&rth));
+  TEST_ASSERT_EQUAL(NAV_STATE_CLIMB, state.nav_state);
+  TEST_ASSERT_EQUAL(NAV_TARGET_HOME, state.nav_target);
+  TEST_ASSERT_TRUE(nav_route.returning);
+}
+
+// Drifting out of HOLD must not interpolate altitude back toward the prior leg.
+void test_navigation_hold_drift_keeps_reached_altitude(void) {
+  mission_test_airborne(10);
+  mission = {
+      .count = 1,
+      .end_action = MISSION_END_HOLD,
+      .waypoints = {{.coord = {.lon = 0, .lat = GPS_DEG_10M * 2}, .altitude = 40}},
+  };
+  state.heading = 0;
+  state.heading_confidence = 1.0f;
+  state.aux_active = 1U << AUX_MISSION;
+  mission_step();
+  // Climb to 40 m and arrive at the waypoint.
+  state.altitude = 40;
+  nav_test_set_vertical(40, 0);
+  state.position = mission.waypoints[0].coord;
+  for (int i = 0; i < 5 && state.nav_state != NAV_STATE_HOLD; i++)
+    mission_step();
+  TEST_ASSERT_EQUAL(NAV_STATE_HOLD, state.nav_state);
+
+  // Blown 7 m back toward origin (past HOLD_DRIFT_RADIUS = 6 m): TURN must keep 40 m.
+  state.position.lat -= (int32_t)(0.7f * GPS_DEG_10M);
+  mission_step();
+  TEST_ASSERT_EQUAL(NAV_STATE_TURN, state.nav_state);
+  float rate = 1.0f;
+  TEST_ASSERT_FLOAT_WITHIN(0.01f, 40.0f, nav_route_altitude(40.0f, &rate));
+  TEST_ASSERT_FLOAT_WITHIN(0.01f, 0.0f, rate);
+}
+
+// An initial tilt on entering LAND must not discard the start grace window
+// and trigger premature mid-air throttle wind-down.
+void test_navigation_land_start_grace_survives_initial_tilt(void) {
+  mission_test_airborne(20);
+  mission = {
+      .count = 1,
+      .end_action = MISSION_END_HOLD,
+      .waypoints = {{.coord = {.lon = 0, .lat = 0}, .altitude = 0, .type = MISSION_WAYPOINT_LAND}},
+  };
+  state.position = {0, 0};
+  state.heading_confidence = 1.0f;
+  state.aux_active = 1U << AUX_MISSION;
+  // Enter LAND from arrival over the waypoint.
+  for (int i = 0; i < 5 && state.nav_state != NAV_STATE_LAND; i++)
+    mission_step();
+  TEST_ASSERT_EQUAL(NAV_STATE_LAND, state.nav_state);
+
+  // First pass tilted (not quiet), then level and stationary for 0.4 s (< LAND_START_TIME).
+  const float initial_integral = nav_alt.integral;
+  state.angle_error = {{0.8f, 0.0f, 0.0f}};
+  nav_test_set_vertical(20, 0);
+  nav_test_update_control(0.01f);
+  state.angle_error = {};
+  state.accel_raw = state.GEstG;
+  for (int i = 0; i < 40; i++) {
+    time_test_advance_us(10000);
+    nav_test_set_vertical(20, 0);
+    nav_test_update_control(0.01f);
+  }
+  // Integral must not have been wound down at LAND_WIND_DOWN_RATE during start grace.
+  TEST_ASSERT_TRUE(nav_alt.integral > initial_integral - 0.05f);
+}
+
+// Engaging navigation during a low-throttle dive (saturated load factor) must
+// keep a valid learned hover throttle instead of discarding it.
+void test_navigation_dive_takeover_keeps_learned_hover(void) {
+  navigation_test_setup();
+  profile.navigation.throttle_min = 0.15f;
+  profile.navigation.throttle_hover = 0.50f;
+  profile.navigation.throttle_max = 0.85f;
+  nav_test_set_hover_learned(0.40f);
+  state.GEstG = {{0.0f, 0.0f, ACC_1G}};
+  // Low-throttle dive: specific force far below 0.5 g saturates accel_ratio.
+  state.accel = {{0.0f, 0.0f, 0.1f * ACC_1G}};
+  nav_altitude_start(0.02f);
+  TEST_ASSERT_FLOAT_WITHIN(0.001f, 0.0f, nav_alt.integral);
+}
+
+// A GPS position glitch without an active speed check must hold gps_trust
+// rather than decaying inconsistency toward zero and inflating trust.
+void test_navigation_gps_glitch_does_not_inflate_trust(void) {
+  navigation_test_setup();
+  time_test_set_us(1000000);
+  state.gps_horizontal_accuracy = 1.0f;
+  state.gps_coord = {};
+  state.gps_last_update_ms = time_millis();
+  nav_test_update_gps_sanity();
+  TEST_ASSERT_TRUE(flags.gps_valid);
+
+  // Repeated innovations just inside the 3 m gate lower gps_trust below 1.0.
+  for (int i = 0; i < 20; i++) {
+    time_test_advance_us(100000);
+    state.gps_coord.lat = (i & 1) ? (int32_t)(0.25f * GPS_DEG_10M) : -(int32_t)(0.25f * GPS_DEG_10M);
+    state.gps_last_update_ms = time_millis();
+    nav_test_update_gps_sanity();
+  }
+  const float trust_before = state.gps_trust;
+  TEST_ASSERT_TRUE(trust_before < 0.9f);
+
+  // Inject a 25 m position glitch while disarmed (speed_checked == false).
+  state.gps_coord.lat += (int32_t)(2.5f * GPS_DEG_10M);
+  for (int i = 0; i < 10; i++) {
+    time_test_advance_us(100000);
+    state.gps_last_update_ms = time_millis();
+    nav_test_update_gps_sanity();
+  }
+  TEST_ASSERT_TRUE(flags.gps_glitch);
+  TEST_ASSERT_FLOAT_WITHIN(0.001f, trust_before, state.gps_trust);
+}
+
+// Speed consistency checks must not degrade gps_trust while disarmed on the ground.
+void test_navigation_speed_check_waits_for_flight(void) {
+  navigation_test_setup();
+  time_test_set_us(1000000);
+  flags.arm_state = 0;
+  flags.in_air = 0;
+  state.heading_confidence = 1.0f;
+  state.gps_horizontal_accuracy = 1.0f;
+  state.gps_speed_accuracy = 0.2f;
+  state.gps_velocity = {};
+  state.accel_raw = {{0.0f, -0.4f * ACC_1G, ACC_1G}}; // tilted resting craft
+  for (int i = 0; i < 300; i++) {
+    time_test_advance_us(10000);
+    if (i % 10 == 0)
+      state.gps_last_update_ms = time_millis();
+    nav_update();
+  }
+  TEST_ASSERT_FLOAT_WITHIN(0.01f, 1.0f, state.gps_trust);
+}
+
+// When along-track tilt saturates max_angle (e.g. strong headwind) with
+// proportional demand below the limit, cross-track error must still trim.
+void test_navigation_saturated_velocity_trims_cross_track(void) {
+  navigation_test_setup();
+  profile.rate.level_max_angle = 20.0f;
+  state.heading = 0.0f;
+  state.heading_confidence = 1.0f;
+  const float max_angle = 20.0f * DEGTORAD;
+  // Preload integral near saturation northward; steady headwind leaves both
+  // northward and eastward velocity errors while |p| < max_angle.
+  nav_velocity.desired_velocity = {{3.0f, 0.0f}};
+  nav_velocity.integral = {{0.95f * max_angle, 0.0f}};
+  state.velocity = {{1.5f, -1.5f, 0.0f}};
+  for (int i = 0; i < 50; i++)
+    nav_update_velocity_control({{3.0f, 0.0f}}, false, 1.0f, 0.01f);
+  TEST_ASSERT_TRUE(nav_velocity.integral.east > 0.005f);
+  TEST_ASSERT_TRUE(vec2_magnitude(nav_velocity.integral) <= max_angle + 0.001f);
+}
+
 extern void test_navigation_motor_loop_nominal();
 extern void test_navigation_plant_specific_force_and_motor_signs();
 extern void test_navigation_motor_loop_delayed_gps_and_wind();
@@ -3104,6 +3279,13 @@ int main() {
   RUN_TEST(test_navigation_guided_commands_retarget_without_releasing_control);
   RUN_TEST(test_navigation_guided_yields_to_rth_and_failsafe);
   RUN_TEST(test_navigation_guided_link_acknowledges_resends_once);
+  RUN_TEST(test_navigation_guided_rth_leaves_poshold);
+  RUN_TEST(test_navigation_hold_drift_keeps_reached_altitude);
+  RUN_TEST(test_navigation_land_start_grace_survives_initial_tilt);
+  RUN_TEST(test_navigation_dive_takeover_keeps_learned_hover);
+  RUN_TEST(test_navigation_gps_glitch_does_not_inflate_trust);
+  RUN_TEST(test_navigation_speed_check_waits_for_flight);
+  RUN_TEST(test_navigation_saturated_velocity_trims_cross_track);
   RUN_TEST(test_navigation_abort_does_not_hold_with_the_mission_switch);
   RUN_TEST(test_navigation_guided_needs_a_switch_edge_in_flight);
   RUN_TEST(test_navigation_guided_keeps_authority_below_the_start_altitude);

@@ -190,8 +190,9 @@ static struct {
   vec3_t bias;           // m/s^2
   bool horizontal;       // north and east follow the accelerometer; otherwise GPS velocity
   uint32_t suspended_ms; // a GPS velocity last contradicted north and east
-  uint32_t gps_ms;       // epoch of the latest GPS sample taken
+  uint32_t gps_ms;               // epoch of the latest GPS sample taken
   float heading_correction_seen; // state.heading_correction_total at that sample
+  float heading_correction_step; // state.heading_correction_total at the previous estimate step
   gps_coord_t origin;    // GPS position the latest position restart began at
   float lon_scale;       // meters per longitude unit at origin
   bool positioned;       // position follows GPS since the latest restart; restarts at the next fix otherwise
@@ -207,6 +208,7 @@ static struct {
     vec3_t velocity;
     float position[2];
     float inertial[2];
+    float heading_correction_total;
   } history[ESTIMATE_HISTORY_SIZE];
   uint32_t history_index;
   // Accelerometer-only north and east velocity change, turned by the heading
@@ -426,7 +428,8 @@ typedef struct {
   float flown;    // nav_route.arc_flown
 } nav_arc_position_t;
 
-// Only while nav_route.arc_radius is set.
+// Only while nav_route.arc_radius is set. Does not mutate nav_route.arc_flown;
+// nav_update_target() advances it once per step.
 static nav_arc_position_t nav_arc_position() {
   // The leg origin lies on the circle, opposite the center offset.
   const vec2_t start = nav_route.arc_center * (-1.0f / nav_route.arc_radius);
@@ -436,10 +439,14 @@ static nav_arc_position_t nav_arc_position() {
     position.radial = offset * (1.0f / position.distance);
 
   const float direction = copysignf(1.0f, nav_route.arc_sweep);
+  const float half = 0.5f * fabsf(nav_route.arc_sweep);
   const float angle = atan2approx_rad(direction * vec2_cross(start, position.radial), vec2_dot(start, position.radial));
-  // The turn closest to where the vehicle was.
-  nav_route.arc_flown = angle + 2.0f * M_PI_F * roundf((nav_route.arc_flown - angle) / (2.0f * M_PI_F));
-  position.flown = nav_route.arc_flown;
+  // The turn closest to where the vehicle was, kept above half - 2*pi so
+  // crossing the chord bisector toward the leg origin does not wind an extra
+  // full turn before the arc starts.
+  position.flown = angle + 2.0f * M_PI_F * roundf((nav_route.arc_flown - angle) / (2.0f * M_PI_F));
+  if (position.flown < half - 2.0f * M_PI_F)
+    position.flown += 2.0f * M_PI_F;
   return position;
 }
 
@@ -563,12 +570,16 @@ void nav_route_next() {
   const float sweep = target.arc * DEGTORAD;
   const float half = 0.5f * fabsf(sweep);
   nav_route.arc_sweep = sweep;
-  // The vehicle is at the waypoint it reached, or near it.
-  nav_route.arc_flown = nav_route.arc_altitude_flown = 0.0f;
   nav_route.arc_radius = nav_arc_radius(length, sweep);
   // On the turn side of the chord for less than a half circle, across it for more.
   const vec2_t right = {{-chord.east, chord.north}};
   nav_route.arc_center = chord * 0.5f + right * (copysignf(0.5f, sweep) * fastcos(half) / fastsin(half));
+  // An entry on the arc starts there. Beyond its end is the unused part of
+  // the circle, behind the leg origin: without the turn taken off, an early
+  // PASS switch from there would snap past arc_sweep.
+  nav_route.arc_flown = nav_route.arc_altitude_flown = 0.0f;
+  const float entry = nav_arc_position().flown;
+  nav_route.arc_flown = entry > 2.0f * half ? entry - 2.0f * M_PI_F : entry;
 }
 
 gps_coord_t nav_target_coord() {
@@ -580,6 +591,8 @@ gps_coord_t nav_target_coord() {
 }
 
 void nav_update_target() {
+  if (nav_route.arc_radius > 0.0f)
+    nav_route.arc_flown = nav_arc_position().flown;
   // nav_route.index survives interruptions, but is published only while flown.
   state.mission_index = state.nav_target == NAV_TARGET_MISSION ? nav_route.index : 0;
   state.nav_target_position = nav_target_coord();
@@ -704,15 +717,16 @@ static float nav_gps_position_error(float innovation) {
 
 // Restart the position at the latest GPS position, here and in the stored
 // estimates. Trust keeps its grade, so a receiver that jumped earns it back.
-static void nav_restart_position() {
+static void nav_restart_position(uint32_t now_ms) {
   estimate.origin = state.gps_coord;
-  estimate.lon_scale = METERS_PER_DEGREE_LAT * 1e-7f * cosf(state.gps_coord.lat * 1e-7f * DEGTORAD);
+  const float cos_lat = MAX(cosf(state.gps_coord.lat * 1e-7f * DEGTORAD), 1e-3f);
+  estimate.lon_scale = METERS_PER_DEGREE_LAT * 1e-7f * cos_lat;
   estimate.position[0] = estimate.position[1] = 0.0f;
   for (auto &entry : estimate.history)
     entry.position[0] = entry.position[1] = 0.0f;
   estimate.positioned = true;
   estimate.position_error = nav_gps_position_error(0.0f);
-  estimate.error_ms = time_millis();
+  estimate.error_ms = now_ms;
   flags.gps_glitch = false;
 }
 
@@ -850,9 +864,9 @@ static void nav_correct_position(const float innovation[2], float sample_dt, nav
 // measurement, and grade GPS by how it agrees, and by speed_ratio from
 // nav_check_speed(). The first fix, or the first after GPS lapsed, restarts
 // the position.
-static void nav_correct_gps_position(const float past[2], float sample_dt, uint32_t sample_ms, float speed_ratio, nav_history_shift_t *shift) {
+static void nav_correct_gps_position(const float past[2], float sample_dt, uint32_t now_ms, uint32_t sample_ms, float speed_ratio, bool speed_checked, nav_history_shift_t *shift) {
   if (!estimate.positioned) {
-    nav_restart_position();
+    nav_restart_position(now_ms);
     return;
   }
   float north, east;
@@ -860,13 +874,14 @@ static void nav_correct_gps_position(const float past[2], float sample_dt, uint3
   const float innovation[2] = {north - past[0], east - past[1]};
   const float ratio = sqrtf(innovation[0] * innovation[0] + innovation[1] * innovation[1]) / MAX(state.gps_horizontal_accuracy, GPS_POSITION_ACCURACY_MIN);
   // A glitch is not fused and does not grade GPS: velocity carries the
-  // position meanwhile.
+  // position meanwhile. Without a speed check, hold gps_trust instead of
+  // grading the glitch as zero error.
   const bool fused = ratio <= GPS_POSITION_GATE;
-  nav_grade_gps(MAX(fused ? ratio : 0.0f, speed_ratio), sample_dt);
+  if (fused || speed_checked)
+    nav_grade_gps(MAX(fused ? ratio : 0.0f, speed_ratio), sample_dt);
   if (fused) {
     flags.gps_glitch = false;
     nav_correct_position(innovation, sample_dt, shift);
-    const uint32_t now_ms = time_millis();
     const float error = nav_position_error(now_ms);
     const float magnitude = sqrtf(innovation[0] * innovation[0] + innovation[1] * innovation[1]);
     estimate.position_error = error + MIN(sample_dt / GPS_ERROR_TIME, 1.0f) * (nav_gps_position_error(magnitude) - error);
@@ -875,7 +890,7 @@ static void nav_correct_gps_position(const float past[2], float sample_dt, uint3
     flags.gps_glitch = true;
     estimate.glitch_ms = sample_ms;
   } else if (speed_ratio <= GPS_CONSISTENT && sample_ms - estimate.glitch_ms >= GPS_POSITION_RESET_MS) {
-    nav_restart_position();
+    nav_restart_position(now_ms);
   }
 }
 
@@ -931,9 +946,17 @@ static void nav_correct_gps(uint32_t now_ms) {
   // and from GPS.
   const bool consecutive = interval_ms <= 500U;
   // Radians the heading turned since the previous sample, from any source.
+  // Rotate past's inertial delta into the current heading frame so heading
+  // observations stay aligned with state.heading without extra lag.
   const float corrected = wrap_rad(state.heading_correction_total - estimate.heading_correction_seen);
   estimate.heading_correction_seen = state.heading_correction_total;
-  const float change_inertial[2] = {past.inertial[0] - estimate.measured.inertial[0], past.inertial[1] - estimate.measured.inertial[1]};
+  const float lag_rot = wrap_rad(state.heading_correction_total - past.heading_correction_total);
+  const float raw_inertial[2] = {past.inertial[0] - estimate.measured.inertial[0], past.inertial[1] - estimate.measured.inertial[1]};
+  const float lag_c = fastcos(lag_rot), lag_s = fastsin(lag_rot);
+  const float change_inertial[2] = {
+      raw_inertial[0] * lag_c - raw_inertial[1] * lag_s,
+      raw_inertial[0] * lag_s + raw_inertial[1] * lag_c,
+  };
   const vec3_t gps_vel = state.gps_velocity;
   const float change_gps[2] = {gps_vel.north - estimate.measured.gps[0], gps_vel.east - estimate.measured.gps[1]};
   estimate.measured = {{past.inertial[0], past.inertial[1]}, {gps_vel.north, gps_vel.east}};
@@ -944,14 +967,15 @@ static void nav_correct_gps(uint32_t now_ms) {
     state.gps_accel = {};
   }
   nav_observe_heading(change_inertial, change_gps, corrected, sample_dt, consecutive);
-  // Only once GPS velocity has taught the accelerometer's tilt bias, and
-  // clear of the ground, which can hold the craft tilted against the
+  // Only in flight, once GPS velocity has taught the accelerometer's tilt bias,
+  // and clear of the ground, which can hold the craft tilted against the
   // attitude estimate.
-  const bool speed_checked = consecutive && state.heading_confidence >= HORIZONTAL_MIN_HEADING_CONFIDENCE &&
+  const bool speed_checked = flags.in_air && consecutive &&
+                             state.heading_confidence >= HORIZONTAL_MIN_HEADING_CONFIDENCE &&
                              state.ground_effect == GROUND_EFFECT_NONE;
   const float speed_ratio = nav_check_speed(change_inertial, change_gps, corrected, sample_dt, speed_checked);
   nav_history_shift_t shift = {};
-  nav_correct_gps_position(past.position, sample_dt, sample_ms, speed_ratio, &shift);
+  nav_correct_gps_position(past.position, sample_dt, now_ms, sample_ms, speed_ratio, speed_checked, &shift);
   nav_correct_baro_drift(sample_dt);
 
   const vec3_t innovation = gps_vel - past.velocity;
@@ -981,15 +1005,28 @@ static void nav_correct_gps(uint32_t now_ms) {
 // barometer and GPS velocity, and publish it.
 static void nav_update_estimate(float dt, vec3_t force) {
   const uint32_t now_ms = time_millis();
+  const bool horizontal = gps.position_valid && state.heading_confidence >= HORIZONTAL_MIN_HEADING_CONFIDENCE &&
+                          now_ms - estimate.suspended_ms >= GPS_VELOCITY_SUSPEND_MS;
+  if (!horizontal) {
+    // Drop horizontal bias learned under an earlier or rejected heading so it
+    // cannot corrupt estimate.inertial or carry across a reseed.
+    estimate.bias.north = estimate.bias.east = 0.0f;
+  } else if (!estimate.horizontal) {
+    nav_start_horizontal(now_ms);
+  }
+  const float heading_step = wrap_rad(state.heading_correction_total - estimate.heading_correction_step);
+  estimate.heading_correction_step = state.heading_correction_total;
+  if (horizontal && heading_step != 0.0f) {
+    const float c = fastcos(heading_step), s = fastsin(heading_step);
+    const float north = estimate.bias.north * c - estimate.bias.east * s;
+    estimate.bias.east = estimate.bias.north * s + estimate.bias.east * c;
+    estimate.bias.north = north;
+  }
+  estimate.horizontal = horizontal;
+
   vec3_t accel = nav_earth_accel(force) - estimate.bias;
   if (!float_is_finite(vec3_dot(accel, accel)))
     accel = (vec3_t){};
-
-  const bool horizontal = gps.position_valid && state.heading_confidence >= HORIZONTAL_MIN_HEADING_CONFIDENCE &&
-                          now_ms - estimate.suspended_ms >= GPS_VELOCITY_SUSPEND_MS;
-  if (horizontal && !estimate.horizontal)
-    nav_start_horizontal(now_ms);
-  estimate.horizontal = horizontal;
 
   estimate.height += estimate.velocity.up * dt;
   for (uint32_t axis = 0; axis < 2; axis++)
@@ -1004,6 +1041,7 @@ static void nav_update_estimate(float dt, vec3_t force) {
       .velocity = estimate.velocity,
       .position = {estimate.position[0], estimate.position[1]},
       .inertial = {estimate.inertial[0], estimate.inertial[1]},
+      .heading_correction_total = state.heading_correction_total,
   };
 
   nav_correct_baro(accel.up, dt);
@@ -1114,7 +1152,11 @@ void nav_init() {
   baro = {};
   gps = {};
   nav_route = {};
-  estimate = {.suspended_ms = time_millis() - GPS_VELOCITY_SUSPEND_MS};
+  estimate = {
+      .suspended_ms = time_millis() - GPS_VELOCITY_SUSPEND_MS,
+      .heading_correction_seen = state.heading_correction_total,
+      .heading_correction_step = state.heading_correction_total,
+  };
   accel = {};
   state.altitude = 0;
   state.velocity = {};

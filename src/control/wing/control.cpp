@@ -191,7 +191,7 @@ static void wing_calc_stabilized(wing_mode_t mode, bool launch_stabilized) {
     // Until cruise locks its course, the pilot banks and yaws as in Level.
     const bool steer = state.wing_nav_state == WING_NAV_CRUISE_STEER || state.wing_nav_state == WING_NAV_CRUISE_NO_GPS;
     const float roll = steer ? state.rx_filtered.roll * profile.rate.level_max_angle * DEGTORAD : wing_nav_command.roll;
-    state.angle_error = input_angle_vector(roll, wing_nav_pitch());
+    state.angle_error = input_angle_vector(roll, wing_nav_command.pitch);
     state.setpoint = (vec3_t){{angle_pid(0), angle_pid(1), steer ? input_rates_calc().yaw : 0.0f}} + wing_turn_rates();
   } else {
     angle_pid_reset();
@@ -228,8 +228,11 @@ static void wing_update_throttle() {
     return;
   }
   // Unpowered gliders never raise throttle: latch in_air after sustained GPS
-  // flight speed while armed (debounced so arming sees a ground pass first).
-  if (!flags.in_air && !wing_launch_in_progress() && flags.gps_valid && state.gps_speed >= WING_FLYING_MIN_SPEED) {
+  // flight speed away from launch height while armed. Speed alone is also a
+  // plane carried at a run, which must not let navigation start the motor.
+  const bool gps_flying = flags.gps_valid && state.gps_speed >= WING_FLYING_MIN_SPEED &&
+                          flags.altitude_valid && fabsf(state.altitude) > WING_FLYING_MIN_ALTITUDE;
+  if (!flags.in_air && !wing_launch_in_progress() && gps_flying) {
     const uint32_t now_ms = time_millis();
     if (gps_in_air_start_ms == 0)
       gps_in_air_start_ms = now_ms;
@@ -254,9 +257,10 @@ static float wing_throttle_handback(wing_mode_t wing_mode, float throttle) {
     }
     return wing_nav_command.throttle;
   }
+  // Failsafe without navigation cut the throttle; a recovered link must not
+  // blend back from the navigation throttle.
   if (flags.failsafe) {
-    if (handback.state == HANDBACK_BLENDING)
-      handback.state = HANDBACK_IDLE;
+    handback = {};
     return throttle;
   }
   if (handback.state == HANDBACK_ARMED) {

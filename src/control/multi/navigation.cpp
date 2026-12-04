@@ -247,12 +247,13 @@ static struct {
   } waypoint_hold;
   // Updated once per pass toward the current target.
   struct {
-    vec2_t delta;        // meters to the target
-    vec2_t path;         // what steering closes: delta, or along dir the meters of arc left to fly
-    vec2_t dir;          // unit direction steering flies, toward the carrot or the target
-    float course;        // degrees of that direction; the nose follows it
-    float turn_rate;     // radians/s the course turns at round an arc, positive clockwise
-    float heading_error; // degrees from the heading to course, -180..180
+    nav_leg_position_t leg; // cached leg position for this pass when guide.leg.line is set
+    vec2_t delta;           // meters to the target
+    vec2_t path;            // what steering closes: delta, or along dir the meters of arc left to fly
+    vec2_t dir;             // unit direction steering flies, toward the carrot or the target
+    float course;           // degrees of that direction; the nose follows it
+    float turn_rate;        // radians/s the course turns at round an arc, positive clockwise
+    float heading_error;    // degrees from the heading to course, -180..180
   } steer;
   struct {
     uint32_t started_ms; // throttle stick raised
@@ -265,7 +266,8 @@ static struct {
     float ground;         // meters above launch
     float hover;          // throttle the craft hovers on, followed until the trim winds down
     vec3_t accel;         // m/s^2 body-frame acceleration, 1 Hz low-passed
-    float quiet;          // seconds level and still; negative while the descent starts
+    float grace;          // seconds before quiet/stopped checks count, while the descent starts
+    float quiet;          // seconds level and still
     float landed;         // seconds of that at the throttle floor
     float stopped;        // seconds without vertical motion
     float grounded;       // seconds carried by the ground at the throttle floor
@@ -340,7 +342,10 @@ static void nav_latch_corner() {
     speed = MIN(speed, nav_approach_speed(length, 0.0f));
   guide.leg.end_speed = speed;
   const float turn_time = speed * shed / VEL_ACCEL_LIMIT + VEL_ACCEL_LIMIT / VEL_JERK_LIMIT;
-  guide.leg.arrive_radius = MAX(ARRIVAL_RADIUS, MIN(0.5f * speed * turn_time, MIN(PASS_SWITCH_RADIUS_MAX, 0.5f * length)));
+  float switch_limit = MIN(PASS_SWITCH_RADIUS_MAX, 0.5f * length);
+  if (corner.radius > 0.0f)
+    switch_limit = MIN(switch_limit, 0.5f * corner.radius);
+  guide.leg.arrive_radius = MAX(ARRIVAL_RADIUS, MIN(0.5f * speed * turn_time, switch_limit));
 }
 
 // Latch how the leg to the current target is flown: along its line or arc
@@ -367,6 +372,7 @@ static void nav_start_leg() {
 // followed the same way, along its tangent at the closest point.
 static void nav_update_course() {
   const vec2_t delta = nav_position_delta(state.position, state.nav_target_position);
+  guide.steer.leg = {};
   guide.steer.delta = delta;
   guide.steer.path = delta;
   guide.steer.turn_rate = 0.0f;
@@ -375,15 +381,20 @@ static void nav_update_course() {
   bool carrot = false;
   if (guide.leg.line) {
     const nav_leg_position_t leg = nav_leg_position();
+    guide.steer.leg = leg;
     const float speed = vec2_magnitude(nav_velocity.desired_velocity);
     const float lead = MAX(constrain(speed * CARROT_LEAD_TIME, CARROT_LEAD_MIN, CARROT_LEAD_MAX), vec2_magnitude(leg.cross));
-    carrot = leg.left > lead;
-    if (carrot)
-      aim = leg.cross + leg.tangent * lead;
-    if (carrot && leg.curvature != 0.0f) {
-      // Round the arc the target can lie behind; steering closes what is left of it.
-      guide.steer.path = aim * (leg.left / vec2_magnitude(aim));
+    if (leg.curvature != 0.0f && leg.left > 0.0f) {
+      // Follow the arc right up to its waypoint instead of cutting across the chord.
+      const float arc_lead = MIN(lead, leg.left);
+      aim = leg.cross + leg.tangent * arc_lead;
+      carrot = true;
+      const float aim_mag = MAX(vec2_magnitude(aim), 0.01f);
+      guide.steer.path = aim * (MAX(leg.left, aim_mag) / aim_mag);
       guide.steer.turn_rate = leg.curvature * speed;
+    } else if (leg.left > lead) {
+      aim = leg.cross + leg.tangent * lead;
+      carrot = true;
     }
   }
   const float aim_length = vec2_magnitude(aim);
@@ -609,7 +620,7 @@ static void nav_begin_return(uint32_t now_ms) {
   nav_clear_target();
   // Home is aimed at directly.
   guide.leg = {.arrive_radius = ARRIVAL_RADIUS};
-  guide.target_altitude = state.altitude + profile.navigation.rth_altitude;
+  guide.target_altitude = state.altitude + MAX(profile.navigation.rth_altitude, 0.0f);
   nav_set_phase(NAV_STATE_CLIMB, now_ms);
 }
 
@@ -620,15 +631,25 @@ static float nav_mission_altitude(uint8_t index, float level_altitude) {
   return waypoint.type == MISSION_WAYPOINT_LAND ? level_altitude : waypoint.altitude;
 }
 
+static void nav_enter_hold(uint32_t now_ms) {
+  // Aim directly at the held target at its reached altitude: drifting out of
+  // HOLD must not re-enter an old arc or interpolate altitude back down a leg.
+  guide.leg = {.arrive_radius = ARRIVAL_RADIUS};
+  nav_route.arc_radius = 0.0f;
+  nav_route.leg_altitude = guide.target_altitude;
+  nav_set_phase(NAV_STATE_HOLD, now_ms);
+}
+
 static void nav_begin_land(uint32_t now_ms) {
+  guide.leg = {.arrive_radius = ARRIVAL_RADIUS};
+  nav_route.arc_radius = 0.0f;
   guide.land = {
       .ground = (float)mission.waypoints[nav_route.index].altitude,
       // The configured hover may be far off; the trim flown so far is not.
       .hover = constrain(nav_hover_throttle() + nav_alt.integral, LAND_THROTTLE_MIN, nav_throttle_max()),
       // The landing begins stopped over the waypoint. Until the descent gets
       // going, the checks would take that for touchdown.
-      .quiet = -LAND_START_TIME,
-      .stopped = -LAND_START_TIME,
+      .grace = LAND_START_TIME,
   };
   guide.land.thrust = guide.land.hover;
   nav_set_phase(NAV_STATE_LAND, now_ms);
@@ -650,12 +671,12 @@ static void nav_arrive(uint32_t now_ms) {
   const mission_waypoint_t &reached = mission.waypoints[nav_route.index];
   guide.relearned = false;
   if (state.nav_target != NAV_TARGET_MISSION || nav_route.complete) {
-    nav_set_phase(NAV_STATE_HOLD, now_ms);
+    nav_enter_hold(now_ms);
   } else if (reached.type == MISSION_WAYPOINT_LAND) {
     nav_begin_land(now_ms);
   } else if (nav_waypoint_holding(now_ms)) {
     // Hover on the waypoint until its hold time has passed, then arrive again.
-    nav_set_phase(NAV_STATE_HOLD, now_ms);
+    nav_enter_hold(now_ms);
   } else if (nav_route.index + 1 < mission.count) {
     guide.waypoint_hold = {};
     // The next leg runs from this waypoint and its altitude, also while still
@@ -678,7 +699,7 @@ static void nav_arrive(uint32_t now_ms) {
   } else {
     nav_route.complete = true;
     guide.waypoint_hold = {};
-    nav_set_phase(NAV_STATE_HOLD, now_ms);
+    nav_enter_hold(now_ms);
   }
 }
 
@@ -743,12 +764,14 @@ static void nav_mission_fly(uint8_t index, uint32_t now_ms) {
 // waypoint along the line and close to it. An arc that starts this close to
 // its waypoint is flown round first.
 static bool nav_leg_arrived() {
-  const nav_leg_position_t leg = nav_leg_position();
+  if (!guide.leg.line)
+    return state.nav_target_distance < nav_arrive_radius();
+  const nav_leg_position_t &leg = guide.steer.leg;
   if (leg.left > PASS_ARRIVAL_CROSS * nav_arrive_radius())
     return false;
   if (state.nav_target_distance < nav_arrive_radius())
     return true;
-  if (guide.leg.end_speed <= 0.0f || !guide.leg.line)
+  if (guide.leg.end_speed <= 0.0f)
     return false;
   return leg.left < 0.0f && vec2_magnitude(leg.cross) < PASS_ARRIVAL_CROSS * nav_arrive_radius();
 }
@@ -975,7 +998,9 @@ static void nav_update_land(float dt, uint32_t now_ms) {
       guide.land.coord = guide.horizontal.hold_coord;
     }
   } else {
-    nav_update_horizontal_control(dt);
+    nav_steer_to(state.nav_target_position, dt);
+    guide.horizontal.phase = NAV_HORIZONTAL_STEERING;
+    nav_hold_yaw();
   }
 
   const float stick = sqrtf(state.rx_override.roll * state.rx_override.roll + state.rx_override.pitch * state.rx_override.pitch);
@@ -986,9 +1011,15 @@ static void nav_update_land(float dt, uint32_t now_ms) {
   const bool stopped = fabsf(state.velocity.up) < LAND_STOPPED_SPEED;
   const bool at_floor = nav_alt.throttle_command <= throttle_floor + LAND_FLOOR_MARGIN;
   const bool quiet = level_request && level && still && stopped;
-  guide.land.quiet = quiet ? guide.land.quiet + dt : 0.0f;
+  if (guide.land.grace > 0.0f) {
+    guide.land.grace = MAX(guide.land.grace - dt, 0.0f);
+    guide.land.quiet = 0.0f;
+    guide.land.stopped = 0.0f;
+  } else {
+    guide.land.quiet = quiet ? guide.land.quiet + dt : 0.0f;
+    guide.land.stopped = stopped ? guide.land.stopped + dt : 0.0f;
+  }
   guide.land.landed = quiet && at_floor ? guide.land.landed + dt : 0.0f;
-  guide.land.stopped = stopped ? guide.land.stopped + dt : 0.0f;
   // Specific force in g: the low-passed acceleration with gravity added back,
   // so a gravity estimate that lags on a slope cancels out.
   const vec3_t force = guide.land.accel * (1.0f / GRAVITY) + state.GEstG * (1.0f / ACC_1G);
@@ -1011,9 +1042,11 @@ static void nav_update_land(float dt, uint32_t now_ms) {
     // again before the checks count.
     nav_alt.integral += guide.land.wound;
     guide.land.wound = 0.0f;
-    guide.land.quiet = -LAND_START_TIME;
-    guide.land.stopped = -LAND_START_TIME;
+    guide.land.grace = LAND_START_TIME;
+    guide.land.quiet = 0.0f;
+    guide.land.stopped = 0.0f;
     guide.progress_ms = now_ms;
+    guide.best_error = state.altitude - guide.land.ground;
   } else if (maybe_landed || guide.land.wound > 0.0f) {
     // Wind the trim down toward the floor, until the accelerometer answers.
     const float trim_min = throttle_floor * nav_tilt() - nav_hover_throttle();
@@ -1197,7 +1230,7 @@ static bool nav_update_phase(float dt, uint32_t now_ms) {
     nav_hold_yaw();
     nav_route.guided.coord = state.position;
     if (guide.horizontal.phase == NAV_HORIZONTAL_HOLDING)
-      nav_set_phase(NAV_STATE_HOLD, now_ms);
+      nav_enter_hold(now_ms);
     return true;
 
   case NAV_STATE_HOLD:
@@ -1551,7 +1584,7 @@ nav_command_result_t nav_command_apply(nav_command_t *cmd) {
     break;
   case NAV_COMMAND_RTH:
     // Already returning or holding at home: a repeat does not climb again.
-    if (state.nav_state >= NAV_STATE_CLIMB && state.nav_target == NAV_TARGET_HOME)
+    if (state.nav_state >= NAV_STATE_CLIMB && state.nav_state != NAV_STATE_POSHOLD && state.nav_target == NAV_TARGET_HOME)
       break;
     nav_take_control();
     nav_begin_return(now_ms);
