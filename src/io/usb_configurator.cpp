@@ -7,6 +7,9 @@
 
 #include "control/control.h"
 #include "control/mission.h"
+#ifdef VEHICLE_WING
+#include "control/wing/control.h"
+#endif
 #include "core/debug.h"
 #include "core/profile.h"
 #include "core/project.h"
@@ -270,6 +273,9 @@ void usb_configurator_thread(void *) {
     usb_configurator();
     quic_crsf_update();
     mission_save_update();
+#ifdef VEHICLE_WING
+    wing_save_update();
+#endif
     vTaskDelay(1);
   }
 }

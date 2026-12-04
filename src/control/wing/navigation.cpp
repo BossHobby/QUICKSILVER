@@ -17,8 +17,7 @@ static constexpr float L1_PERIOD = 15.0f; // seconds, response period
 static constexpr float L1_DAMPING = 0.75f;
 static constexpr float LOITER_CENTER_MIN_SPEED = 3.0f; // m/s, slower GPS course does not orient the circle
 static constexpr float FALLBACK_BANK = 20.0f * DEGTORAD; // circling without a position to steer by
-// degrees; a sustained coordinated turn loads 1 / cos(bank). Beyond about 40
-// degrees that exceeds the IMU's 1.3 g gravity-correction limit.
+// degrees; caps sustained navigation bank for stall margin and airframe load.
 static constexpr float MAX_BANK_LIMIT = 40.0f;
 
 // How fast the commands move to their targets.
@@ -59,7 +58,8 @@ static constexpr float DESCEND_GLIDE_ANGLE = 5.0f * DEGTORAD; // nose-down durin
 static constexpr uint32_t DESCEND_LATCH_MS = 2000;            // GPS recovery before this resumes the return
 // Wind can hold the ground speed or the height above launch below what shows
 // flight for a while, but not both: with a GPS lock and an aided altitude
-// neither for LANDED_TIME_MS, the wing rests on the ground.
+// neither for LANDED_TIME_MS, the wing rests on the ground. A wing still in
+// ridge lift looks the same as one on a hill, so above launch height it flies.
 static constexpr uint32_t LANDED_TIME_MS = 3000;
 
 typedef enum {
@@ -212,7 +212,7 @@ static float orbit_lateral_accel(vec2_t position, float radius, float direction)
   // Capture: steer the velocity vector toward the center from outside.
   const float cross_velocity = vec2_cross(radial, vel);
   const float inward_velocity = -vec2_dot(radial, vel);
-  const float capture = l1_lateral_accel(l1_sin_nu(cross_velocity, inward_velocity, speed), speed);
+  const float capture = l1_lateral_accel(l1_sin_nu(cross_velocity, inward_velocity, MAX(speed, 1e-3f)), speed);
 
   // Circle: PD on the radial error plus the centripetal demand of the turn.
   const float radial_error = distance - radius;
@@ -819,7 +819,6 @@ void nav_update_wing(float dt) {
     altitude.hold_exact = false;
   }
   nav.request = request;
-  flags.wing_nav_failsafe = request == NAV_REQUEST_FAILSAFE;
   flags.mission_engaged = false;
   if (request == NAV_REQUEST_NONE) {
     state.wing_nav_state = WING_NAV_INACTIVE;

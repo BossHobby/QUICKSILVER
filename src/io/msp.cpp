@@ -585,6 +585,14 @@ static void msp_process_serial_cmd(msp_t *msp, msp_magic_t magic, uint16_t cmd, 
   case MSP_MOTOR_CONFIG: {
 #ifdef VEHICLE_ROVER
     const uint8_t motor_count = 1;
+#elif defined(VEHICLE_WING)
+    uint8_t motor_count = 0;
+    for (uint8_t i = 0; i < MOTOR_PIN_MAX; i++) {
+      if (profile.outputs[i].protocol != OUTPUT_PROTOCOL_NONE && profile_output_has_throttle(i))
+        motor_count++;
+    }
+    if (motor_count == 0)
+      motor_count = 1;
 #else
     const uint8_t motor_count = 4;
 #endif
@@ -627,16 +635,20 @@ static void msp_process_serial_cmd(msp_t *msp, msp_magic_t magic, uint16_t cmd, 
     if (flags.arm_state) {
       flight_mode |= 0x1; // ARMED flag at bit 0
     }
-#ifndef VEHICLE_ROVER
+#ifdef VEHICLE_WING
+    if (rx_aux_on(AUX_LEVELMODE) || state.wing_nav_state != WING_NAV_INACTIVE ||
+        state.failsafe_phase == FAILSAFE_PHASE_STAGE1_GUARD ||
+        (flags.arm_state && flags.wing_launch_available && state.wing_launch_state < WING_LAUNCH_DONE)) {
+      flight_mode |= (1 << 1); // ANGLE mode at bit 1
+    }
+#elif !defined(VEHICLE_ROVER)
     // Add other active modes if needed
     if (rx_aux_on(AUX_LEVELMODE)) {
       flight_mode |= (1 << 1); // ANGLE mode at bit 1
     }
-#ifndef VEHICLE_WING
     if (rx_aux_on(AUX_HORIZON)) {
       flight_mode |= (1 << 2); // HORIZON mode at bit 2
     }
-#endif
 #endif
     
     const uint8_t pid_profile = 0;

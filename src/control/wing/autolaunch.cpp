@@ -8,7 +8,6 @@
 #include "control/mission.h"
 #include "control/navigation.h"
 #include "control/pid.h"
-#include "control/wing/navigation.h"
 #include "core/profile.h"
 #include "core/project.h"
 #include "driver/time.h"
@@ -17,8 +16,12 @@
 static constexpr uint32_t WING_LAUNCH_IDLE_SPINUP_MS = 1500;
 static constexpr float WING_LAUNCH_GPS_MAX_PITCH = 45.0f * DEGTORAD;
 static constexpr uint32_t WING_LAUNCH_MAX_THROW_MS = 500;
-static constexpr float WING_FLYING_ACCEL_THRESHOLD = 0.3f;
-static constexpr uint32_t WING_FLYING_ACCEL_TIME_MS = 250;
+
+typedef enum : uint8_t {
+  LAUNCH_ALT_NONE,
+  LAUNCH_ALT_BARO,
+  LAUNCH_ALT_GPS,
+} launch_alt_source_t;
 
 static struct {
   uint32_t state_start_ms;
@@ -27,9 +30,7 @@ static struct {
   uint32_t release_ms; // 0 while the throw is still accelerating.
   float throttle_start;
   float takeoff_altitude;
-  bool takeoff_altitude_valid;
-  bool flying_detected;
-  uint32_t flying_detect_start_ms;
+  launch_alt_source_t takeoff_altitude_source;
 } launch;
 
 // The autolaunch switch requests a launch, as does the mission switch for a
@@ -52,16 +53,41 @@ static void wing_launch_set_state(wing_launch_state_t next_state) {
     launch.detect_start_ms = 0;
   }
   if (next_state == WING_LAUNCH_IDLE) {
-    launch.flying_detected = false;
-    launch.flying_detect_start_ms = 0;
+    launch.takeoff_altitude_source = LAUNCH_ALT_NONE;
   }
   if (next_state == WING_LAUNCH_DETECTED) {
     launch.detected_ms = launch.state_start_ms;
     launch.release_ms = 0;
   }
   if (next_state == WING_LAUNCH_MOTOR_DELAY || next_state == WING_LAUNCH_ACTIVE) {
-    launch.takeoff_altitude = state.gps_altitude;
-    launch.takeoff_altitude_valid = state.gps_health.lock;
+    if (flags.altitude_valid) {
+      launch.takeoff_altitude = state.altitude;
+      launch.takeoff_altitude_source = LAUNCH_ALT_BARO;
+    } else if (state.gps_health.lock) {
+      launch.takeoff_altitude = state.gps_altitude;
+      launch.takeoff_altitude_source = LAUNCH_ALT_GPS;
+    } else {
+      launch.takeoff_altitude = 0.0f;
+      launch.takeoff_altitude_source = LAUNCH_ALT_NONE;
+    }
+  }
+}
+
+static bool wing_launch_altitude_gain(float *gain) {
+  switch (launch.takeoff_altitude_source) {
+  case LAUNCH_ALT_BARO:
+    if (!flags.altitude_valid)
+      return false;
+    *gain = state.altitude - launch.takeoff_altitude;
+    return true;
+  case LAUNCH_ALT_GPS:
+    if (!state.gps_health.lock)
+      return false;
+    *gain = state.gps_altitude - launch.takeoff_altitude;
+    return true;
+  case LAUNCH_ALT_NONE:
+  default:
+    return false;
   }
 }
 
@@ -78,45 +104,10 @@ static bool wing_launch_ground_abort() {
   return throttle_low && wing_launch_sticks_moved();
 }
 
-static bool wing_launch_is_flying() {
-  if (launch.flying_detected || state.wing_launch_state == WING_LAUNCH_DONE) {
-    return true;
-  }
-
-  // GPS speed is ground speed and wind shifts it either way, so climb at
-  // launch throttle is the GPS evidence of flight.
-  const bool throttle_condition = state.throttle >= profile.wing.autolaunch.throttle;
-  const bool altitude_condition = launch.takeoff_altitude_valid && fabsf(state.gps_altitude - launch.takeoff_altitude) > WING_FLYING_MIN_ALTITUDE;
-
-  return state.gps_health.lock && throttle_condition && altitude_condition;
-}
-
-static void wing_launch_update_flying_detected(uint32_t now_ms) {
-  if (state.wing_launch_state < WING_LAUNCH_SPINUP || state.wing_launch_state >= WING_LAUNCH_DONE || launch.flying_detected) {
-    return;
-  }
-
-  if (wing_launch_is_flying()) {
-    launch.flying_detected = true;
-    return;
-  }
-
-  // accel_raw.pitch reads positive nose-down at rest, so forward acceleration is negative.
-  const bool accel_condition = -state.accel_raw.pitch > (WING_FLYING_ACCEL_THRESHOLD * ACC_1G);
-  if (!accel_condition) {
-    launch.flying_detect_start_ms = 0;
-    return;
-  }
-  if (launch.flying_detect_start_ms == 0) {
-    launch.flying_detect_start_ms = now_ms;
-  }
-  if (now_ms - launch.flying_detect_start_ms >= WING_FLYING_ACCEL_TIME_MS) {
-    launch.flying_detected = true;
-  }
-}
-
-static bool wing_launch_probably_not_flying() {
-  return !wing_launch_is_flying();
+static float wing_launch_forward_accel() {
+  // accel_raw.pitch reads positive nose-down at rest; subtracting GEstG.pitch
+  // removes gravity so nose-up pitch alone does not mimic forward acceleration.
+  return -(state.accel_raw.pitch - state.GEstG.pitch);
 }
 
 static float wing_launch_ramp(float start, float end, uint32_t elapsed_ms, uint16_t duration_ms) {
@@ -125,8 +116,7 @@ static float wing_launch_ramp(float start, float end, uint32_t elapsed_ms, uint1
 }
 
 static bool wing_launch_throw_accelerating() {
-  // A forward throw reads negative on accel_raw.pitch (positive nose-down at rest).
-  return -state.accel_raw.pitch > profile.wing.autolaunch.accel_threshold * ACC_1G;
+  return wing_launch_forward_accel() > profile.wing.autolaunch.accel_threshold * ACC_1G;
 }
 
 static bool wing_launch_detected() {
@@ -139,10 +129,10 @@ static bool wing_launch_detected() {
 }
 
 static bool wing_launch_max_altitude_reached() {
+  float gain = 0.0f;
   return profile.wing.autolaunch.max_altitude > 0.0f &&
-         launch.takeoff_altitude_valid &&
-         state.gps_health.lock &&
-          state.gps_altitude - launch.takeoff_altitude >= profile.wing.autolaunch.max_altitude;
+         wing_launch_altitude_gain(&gain) &&
+         gain >= profile.wing.autolaunch.max_altitude;
 }
 
 // Disarmed, launch only tracks the switches and stays idle. A TAKEOFF
@@ -173,10 +163,7 @@ float wing_launch_target_pitch() {
 }
 
 void wing_launch_reset_pids_if_needed() {
-  if (!wing_launch_switch_on() || !flags.wing_launch_available || state.wing_launch_state >= WING_LAUNCH_DONE) {
-    return;
-  }
-  if (state.wing_launch_state < WING_LAUNCH_SPINUP || wing_launch_probably_not_flying()) {
+  if (wing_launch_in_progress() && state.wing_launch_state < WING_LAUNCH_SPINUP) {
     pid_reset_i();
   }
 }
@@ -209,7 +196,6 @@ float wing_autolaunch_throttle() {
 
   const uint32_t now_ms = time_millis();
   const uint32_t elapsed_ms = now_ms - launch.state_start_ms;
-  wing_launch_update_flying_detected(now_ms);
   if (state.wing_launch_state < WING_LAUNCH_DETECTED && wing_launch_ground_abort()) {
     wing_launch_set_state(WING_LAUNCH_ABORTED);
     return state.throttle;
@@ -242,7 +228,6 @@ float wing_autolaunch_throttle() {
       return 0.0f;
     }
     return wing_launch_ramp(0.0f, profile.wing.autolaunch.idle_throttle, elapsed_ms - profile.wing.autolaunch.idle_delay_ms, WING_LAUNCH_IDLE_SPINUP_MS);
-
   }
   case WING_LAUNCH_WAIT: {
     if (state.rx_filtered.throttle < THROTTLE_SAFETY) {
@@ -261,7 +246,6 @@ float wing_autolaunch_throttle() {
       launch.detect_start_ms = 0;
     }
     return profile.wing.autolaunch.idle_throttle;
-
   }
   case WING_LAUNCH_DETECTED:
     wing_launch_set_state(WING_LAUNCH_MOTOR_DELAY);
