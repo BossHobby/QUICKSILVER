@@ -184,6 +184,27 @@ static void test_wing_launch_motor_delay_starts_at_release() {
   TEST_ASSERT_EQUAL(WING_LAUNCH_SPINUP, state.wing_launch_state);
 }
 
+// Thrown over the head from a nose-up hold, the hand keeps carrying the
+// weight after the push ends; only letting go starts the motor delay.
+static void test_wing_launch_release_waits_for_the_hand_to_let_go() {
+  prepare_launch();
+  state.GEstG = {{0.0f, -0.8660254f, 0.5f}}; // 60 degrees nose-up
+  state.accel_raw = state.GEstG;
+  tick(200);
+  TEST_ASSERT_EQUAL(WING_LAUNCH_WAIT, state.wing_launch_state);
+  state.accel_raw.pitch = state.GEstG.pitch + FORWARD_THROW;
+  tick(profile.wing.autolaunch.detect_time_ms + 2);
+  TEST_ASSERT_EQUAL(WING_LAUNCH_MOTOR_DELAY, state.wing_launch_state);
+  state.accel_raw.pitch = state.GEstG.pitch; // Push over, still held.
+  tick(200);
+  TEST_ASSERT_EQUAL(WING_LAUNCH_MOTOR_DELAY, state.wing_launch_state);
+  state.accel_raw.pitch = 0.0f;
+  tick(profile.wing.autolaunch.motor_delay_ms);
+  TEST_ASSERT_EQUAL(WING_LAUNCH_MOTOR_DELAY, state.wing_launch_state);
+  tick();
+  TEST_ASSERT_EQUAL(WING_LAUNCH_SPINUP, state.wing_launch_state);
+}
+
 static void test_wing_launch_sustained_acceleration_counts_as_released() {
   prepare_launch();
   state.accel_raw.pitch = FORWARD_THROW;
@@ -614,7 +635,7 @@ static void test_wing_launch_baro_max_altitude_and_gravity_free_throw() {
   state.accel_raw.pitch = state.GEstG.pitch - 1.5f;
   tick(profile.wing.autolaunch.detect_time_ms + 2);
   TEST_ASSERT_EQUAL(WING_LAUNCH_MOTOR_DELAY, state.wing_launch_state);
-  state.accel_raw = state.GEstG;
+  state.accel_raw.pitch = 0.0f; // Free: no force along the nose.
   tick(profile.wing.autolaunch.motor_delay_ms + profile.wing.autolaunch.spinup_ms + 5);
   TEST_ASSERT_EQUAL(WING_LAUNCH_ACTIVE, state.wing_launch_state);
   state.altitude = 15.5f;
@@ -645,6 +666,7 @@ void run_wing_safety_tests() {
   RUN_TEST(test_wing_angle_stick_commands_and_manual_handoff);
   RUN_TEST(test_wing_launch_stabilizes_while_waiting_and_releases_on_switch_off);
   RUN_TEST(test_wing_launch_motor_delay_starts_at_release);
+  RUN_TEST(test_wing_launch_release_waits_for_the_hand_to_let_go);
   RUN_TEST(test_wing_launch_sustained_acceleration_counts_as_released);
   RUN_TEST(test_wing_launch_rejects_short_acceleration_pulse);
   RUN_TEST(test_wing_launch_ignores_backward_jerk);

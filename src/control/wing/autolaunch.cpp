@@ -16,6 +16,7 @@
 static constexpr uint32_t WING_LAUNCH_IDLE_SPINUP_MS = 1500;
 static constexpr float WING_LAUNCH_GPS_MAX_PITCH = 45.0f * DEGTORAD;
 static constexpr uint32_t WING_LAUNCH_MAX_THROW_MS = 500;
+static constexpr float WING_LAUNCH_RELEASE_ACCEL = 0.3f; // g along the nose
 
 typedef enum : uint8_t {
   LAUNCH_ALT_NONE,
@@ -117,6 +118,14 @@ static float wing_launch_ramp(float start, float end, uint32_t elapsed_ms, uint1
 
 static bool wing_launch_throw_accelerating() {
   return wing_launch_forward_accel() > profile.wing.autolaunch.accel_threshold * ACC_1G;
+}
+
+// The accelerometer reads every force but gravity. In the hand that is the
+// grip carrying the weight and pushing; free, only drag and the idle
+// propeller remain, so the raw reading along the nose falls near zero at any
+// attitude. Gravity stays in on purpose: a wing held nose-up still reads it.
+static bool wing_launch_released() {
+  return -state.accel_raw.pitch < WING_LAUNCH_RELEASE_ACCEL * ACC_1G;
 }
 
 static bool wing_launch_detected() {
@@ -257,9 +266,9 @@ float wing_autolaunch_throttle() {
       return 0.0f;
     }
     // The delay clears the throwing hand, so it starts at release: when the
-    // throw stops accelerating, or after a capped throw duration.
+    // hand's force leaves the airframe, or after a capped throw duration.
     if (launch.release_ms == 0 &&
-        (!wing_launch_throw_accelerating() || now_ms - launch.detected_ms >= WING_LAUNCH_MAX_THROW_MS)) {
+        (wing_launch_released() || now_ms - launch.detected_ms >= WING_LAUNCH_MAX_THROW_MS)) {
       launch.release_ms = now_ms;
     }
     if (launch.release_ms != 0 && now_ms - launch.release_ms >= profile.wing.autolaunch.motor_delay_ms) {
