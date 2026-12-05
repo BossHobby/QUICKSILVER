@@ -492,20 +492,18 @@ void rx_frsky_d16_init() {
 }
 
 bool rx_frsky_d16_check() {
-  bool channels_received = false;
-
   if (CoreDebug->DHCSR & CoreDebug_DHCSR_C_DEBUGEN_Msk) {
-    return channels_received;
+    return false;
   }
 
   if (protocol_state <= FRSKY_STATE_BIND_COMPLETE) {
     frsky_handle_bind();
-    return channels_received;
+    return false;
   }
 
-  if (frsky_d16_handle_packet()) {
+  const bool channels_received = frsky_d16_handle_packet() != 0;
+  if (channels_received) {
     frsky_d16_set_rc_data();
-    channels_received = true;
   }
 
   rx_lqi_update(LQI_FPS);

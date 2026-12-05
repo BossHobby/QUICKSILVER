@@ -174,22 +174,6 @@ void test_imu_in_flight_behavior(void) {
   TEST_ASSERT_FLOAT_WITHIN(0.01f, ACC_1G, mag);
 }
 
-// Test heading computation with level quad - REMOVED
-// Heading/attitude computation moved to attitude module
-void test_imu_heading_level(void) {
-  // This test is no longer applicable as IMU doesn't compute heading
-  // The functionality is tested in test_attitude.c
-  TEST_PASS();
-}
-
-// Test heading computation with tilted quad - REMOVED
-// Heading/attitude computation moved to attitude module
-void test_imu_heading_tilted(void) {
-  // This test is no longer applicable as IMU doesn't compute heading
-  // The functionality is tested in test_attitude.c
-  TEST_PASS();
-}
-
 // Test GPS heading fusion with low speed
 void test_imu_gps_fusion_low_speed(void) {
   imu_setUp();
@@ -210,30 +194,6 @@ void test_imu_gps_fusion_low_speed(void) {
   TEST_ASSERT_FLOAT_WITHIN(0.1f, 0.0f, state.heading);
 }
 
-// Test GPS heading fusion with variable gain - REMOVED
-// GPS heading fusion moved to attitude module
-void test_imu_gps_fusion_variable_gain(void) {
-  // This test is no longer applicable as IMU doesn't handle GPS fusion
-  // The functionality is tested in test_attitude.c
-  TEST_PASS();
-}
-
-// Test GPS heading fusion at trust speed - REMOVED
-// GPS heading fusion moved to attitude module
-void test_imu_gps_fusion_trust_speed(void) {
-  // This test is no longer applicable as IMU doesn't handle GPS fusion
-  // The functionality is tested in test_attitude.c
-  TEST_PASS();
-}
-
-// Test heading normalization - REMOVED
-// Heading normalization moved to attitude module
-void test_imu_heading_normalization(void) {
-  // This test is no longer applicable as IMU doesn't compute heading
-  // The functionality is tested in test_attitude.c
-  TEST_PASS();
-}
-
 // Test GPS heading accuracy rejection
 void test_imu_gps_fusion_poor_accuracy(void) {
   imu_setUp();
@@ -252,12 +212,4 @@ void test_imu_gps_fusion_poor_accuracy(void) {
 
   // Should not fuse GPS (accuracy too poor)
   TEST_ASSERT_FLOAT_WITHIN(0.1f, 0.0f, state.heading);
-}
-
-// Test heading with complex rotation - REMOVED
-// Heading computation moved to attitude module
-void test_imu_heading_complex_rotation(void) {
-  // This test is no longer applicable as IMU doesn't compute heading
-  // The functionality is tested in test_attitude.c
-  TEST_PASS();
 }

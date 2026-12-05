@@ -21,7 +21,7 @@
 // 0.5 = reduce up to 1/2 throttle
 // 1.0 = reduce all the way to zero
 #ifndef MIX_THROTTLE_REDUCTION_MAX
-#define MIX_THROTTLE_REDUCTION_MAX 0.5
+#define MIX_THROTTLE_REDUCTION_MAX 0.5f
 #endif
 
 #ifndef MIX_MOTOR_MAX
@@ -70,17 +70,14 @@ static void motor_brushless_mixer_scale_calc(float throttle) {
 
 static void motor_brushed_mixer_scale_calc(float throttle) {
   // throttle reduction
-  float overthrottle = 0;
-  float underthrottle = 0.001f;
-  static float overthrottlefilt = 0;
+  float overthrottle = 0.0f;
+  static float overthrottlefilt = 0.0f;
 
   for (uint32_t i = 0; i < MULTI_MOTOR_COUNT; i++) {
     state.output[i] += throttle;
 
     if (state.output[i] > overthrottle)
       overthrottle = state.output[i];
-    if (state.output[i] < underthrottle)
-      underthrottle = state.output[i];
   }
 
   overthrottle -= MIX_MOTOR_MAX;
@@ -96,7 +93,7 @@ static void motor_brushed_mixer_scale_calc(float throttle) {
   if (overthrottlefilt > (float)MIX_THROTTLE_REDUCTION_MAX)
     overthrottlefilt = (float)MIX_THROTTLE_REDUCTION_MAX;
   if (overthrottlefilt < -0.1f)
-    overthrottlefilt = -0.1;
+    overthrottlefilt = -0.1f;
 
   overthrottle = overthrottlefilt;
 
@@ -106,16 +103,15 @@ static void motor_brushed_mixer_scale_calc(float throttle) {
   // reduce by a percentage only, so we get an inbetween performance
   overthrottle *= ((float)MIX_THROTTLE_REDUCTION_PERCENT / 100.0f);
 
-  if (overthrottle > 0) { // exceeding max motor thrust
-    float temp = overthrottle;
+  if (overthrottle > 0.0f) { // exceeding max motor thrust
     for (uint32_t i = 0; i < MULTI_MOTOR_COUNT; i++) {
-      state.output[i] -= temp;
+      state.output[i] -= overthrottle;
     }
   }
 
   // Brushed airmode - throttle increase
   if (flags.in_air == 1) {
-    float underthrottle = 0;
+    float underthrottle = 0.0f;
 
     for (uint32_t i = 0; i < MULTI_MOTOR_COUNT; i++) {
       if (state.output[i] < underthrottle)

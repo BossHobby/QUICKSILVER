@@ -30,6 +30,23 @@ float output_pwm_stop_value(uint8_t index) {
   return -1.0f;
 }
 
+static void output_stop_slot(uint8_t index, const profile_output_t *output) {
+  if (!output || output->target_output >= MOTOR_PIN_MAX) {
+    return;
+  }
+
+  if (output->protocol == OUTPUT_PROTOCOL_PWM) {
+    float value = output_pwm_stop_value(index);
+    if (!profile_output_has_throttle(index)) {
+      // Surfaces stop at their trimmed center within the configured travel.
+      value = output_apply_config(output, value);
+    }
+    servo_set(output->target_output, value);
+  } else {
+    motor_set(output->target_output, MOTOR_OFF);
+  }
+}
+
 static void output_set_slot(uint8_t index, const profile_output_t *output, float value) {
   if (!output || output->target_output >= MOTOR_PIN_MAX) {
     return;
@@ -51,23 +68,6 @@ static void output_set_slot(uint8_t index, const profile_output_t *output, float
     servo_set(output->target_output, value);
   } else {
     motor_set(output->target_output, value);
-  }
-}
-
-static void output_stop_slot(uint8_t index, const profile_output_t *output) {
-  if (!output || output->target_output >= MOTOR_PIN_MAX) {
-    return;
-  }
-
-  if (output->protocol == OUTPUT_PROTOCOL_PWM) {
-    float value = output_pwm_stop_value(index);
-    if (!profile_output_has_throttle(index)) {
-      // Surfaces stop at their trimmed center within the configured travel.
-      value = output_apply_config(output, value);
-    }
-    servo_set(output->target_output, value);
-  } else {
-    motor_set(output->target_output, MOTOR_OFF);
   }
 }
 

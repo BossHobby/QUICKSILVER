@@ -62,13 +62,10 @@ COLD_CODE static void turtle_mode_step() {
   case TURTLE_STAGE_START:
     flags.controls_override = 1;
     flags.motortest_override = 1;
-    state.rx_override.roll = 0;
-    state.rx_override.pitch = 0;
-    state.rx_override.yaw = 0;
-    state.rx_override.throttle = 0;
+    state.rx_override = {};
 
     if (!motor_direction_change_done()) {
-      // wait for the motor to sucessfully change
+      // wait for the motor to successfully change
       break;
     }
 

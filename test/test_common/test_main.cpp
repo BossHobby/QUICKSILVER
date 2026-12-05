@@ -145,14 +145,8 @@ extern void test_imu_accel_magnitude_rejection(void);
 extern void test_imu_zero_gravity_vector_does_not_nan(void);
 extern void test_imu_attitude_calculation(void);
 extern void test_imu_in_flight_behavior(void);
-extern void test_imu_heading_level(void);
-extern void test_imu_heading_tilted(void);
 extern void test_imu_gps_fusion_low_speed(void);
-extern void test_imu_gps_fusion_variable_gain(void);
-extern void test_imu_gps_fusion_trust_speed(void);
-extern void test_imu_heading_normalization(void);
 extern void test_imu_gps_fusion_poor_accuracy(void);
-extern void test_imu_heading_complex_rotation(void);
 
 // Vector tests
 extern void test_vec3_magnitude(void);
@@ -452,14 +446,8 @@ int main(int argc, char **argv) {
   RUN_TEST(test_imu_zero_gravity_vector_does_not_nan);
   RUN_TEST(test_imu_attitude_calculation);
   RUN_TEST(test_imu_in_flight_behavior);
-  RUN_TEST(test_imu_heading_level);
-  RUN_TEST(test_imu_heading_tilted);
   RUN_TEST(test_imu_gps_fusion_low_speed);
-  RUN_TEST(test_imu_gps_fusion_variable_gain);
-  RUN_TEST(test_imu_gps_fusion_trust_speed);
-  RUN_TEST(test_imu_heading_normalization);
   RUN_TEST(test_imu_gps_fusion_poor_accuracy);
-  RUN_TEST(test_imu_heading_complex_rotation);
 
   // Vector tests
   RUN_TEST(test_vec3_magnitude);
