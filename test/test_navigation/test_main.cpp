@@ -2690,12 +2690,16 @@ void test_navigation_guided_commands_retarget_without_releasing_control(void) {
   state.altitude += profile.navigation.rth_altitude;
   mission_step();
   TEST_ASSERT_NOT_EQUAL(NAV_STATE_CLIMB, state.nav_state);
+  // It publishes the return altitude it reached.
+  TEST_ASSERT_TRUE(flags.nav_target_altitude_valid);
+  TEST_ASSERT_FLOAT_WITHIN(0.01f, state.altitude, state.nav_target_altitude);
   const nav_state_t returning = state.nav_state;
   TEST_ASSERT_EQUAL(NAV_RESULT_OK, guided_command(NAV_COMMAND_RTH));
   TEST_ASSERT_EQUAL(returning, state.nav_state);
   state.aux_active = 0;
   mission_step();
   TEST_ASSERT_FALSE(state.nav_state >= NAV_STATE_CLIMB || flags.controls_override);
+  TEST_ASSERT_FALSE(flags.nav_target_altitude_valid);
 }
 
 void test_navigation_guided_yields_to_rth_and_failsafe(void) {

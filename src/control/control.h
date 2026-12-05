@@ -176,6 +176,7 @@ typedef struct {
   uint8_t home_valid : 1;     // home latched from a gps_home_ready position on arming, or at the first one after it before leaving the ground; clear while disarmed
   uint8_t guided_ready : 1;    // the pilot grants guided flight: ground station commands are accepted
   uint8_t mission_engaged : 1; // navigation flies the mission, its end action or a return the mission switch ends
+  uint8_t nav_target_altitude_valid : 1; // navigation holds or flies to state.nav_target_altitude; owned by vehicle navigation
   uint8_t wind_valid : 1;      // state.wind_speed is estimated: a wing has turned enough in flight to show it; owned by wing control
   uint8_t pitot_zero_mismatch : 1; // disarmed, the airspeed sensor's still reading is away from flash_storage.airspeed_zero: wind into the tube, or the stored zero no longer fits; owned by wing control
   uint8_t pitot_valid : 1;     // state.pitot_airspeed is from a sensor sample at most AIRSPEED_STALE_MS old; owned by wing control
@@ -328,6 +329,10 @@ typedef struct {
   gps_coord_t nav_target_position;
   float nav_target_bearing;  // degrees true from the vehicle, 0..360
   float nav_target_distance; // meters
+  // Meters above launch, like state.altitude: the altitude navigation holds or
+  // flies to, its end rather than the profile flown there; valid with
+  // flags.nav_target_altitude_valid.
+  float nav_target_altitude;
   uint8_t mission_index;     // active waypoint while flying the mission, zero otherwise
   float nav_yaw_rate;        // radians/s commanded by multirotor navigation, independent of pilot rates; zero otherwise
   float hover_throttle; // learned level-hover throttle; zero until learned in flight.
@@ -440,6 +445,7 @@ typedef struct {
   MEMBER(nav_target_position, gps_coord_t)             \
   MEMBER(nav_target_bearing, float)                    \
   MEMBER(nav_target_distance, float)                   \
+  MEMBER(nav_target_altitude, float)                   \
   MEMBER(mission_index, uint8_t)                       \
   MEMBER(nav_yaw_rate, float)                          \
   MEMBER(hover_throttle, float)                        \
