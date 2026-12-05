@@ -592,7 +592,7 @@ static void msp_process_serial_cmd(msp_t *msp, msp_magic_t magic, uint16_t cmd, 
         1070,         // min throttle
         2000,         // max throttle
         1000,         // min command
-        (0 << 8) | motor_count, // motor count & motor pole count
+        motor_count,  // motor count & motor pole count
         0,            // dshot telemetry & esc sensor
     };
     msp_send_reply(msp, magic, cmd, (uint8_t *)data, 5 * sizeof(uint16_t));
