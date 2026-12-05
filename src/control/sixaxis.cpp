@@ -25,6 +25,7 @@
 #define CAL_INTERVAL 2000           // time between measurements in us
 #define CAL_COUNT 500               // count of samples
 #define CAL_TRIES (CAL_COUNT * 100) // number of attempts
+static constexpr uint32_t CAL_STILL_TIMEOUT_US = 200000;
 
 // Samples a gyro calibration takes before giving up, 15 seconds: a vehicle
 // that never rests must not hold up the boot.
@@ -209,10 +210,8 @@ static bool test_gyro_move(const gyro_data_t *last_data, const gyro_data_t *data
 // returns true if it's already still, i.e. no move since the first loops
 static bool sixaxis_wait_for_still(uint32_t timeout) {
   uint8_t move_counter = 15;
-  uint32_t loop_counter = 0;
 
-  gyro_data_t last_data;
-  memset(&last_data, 0, sizeof(gyro_data_t));
+  gyro_data_t last_data = gyro_read();
 
   const uint32_t start = time_micros();
   uint32_t now = start;
@@ -233,16 +232,15 @@ static bool sixaxis_wait_for_still(uint32_t timeout) {
 
     now = time_micros();
     last_data = data;
-    ++loop_counter;
   }
-  return loop_counter < 20;
+  return move_counter == 0;
 }
 
 // Average one window the vehicle rested through into raw sensor counts. False
 // when none passes before the tries run out.
 static bool sixaxis_gyro_measure(vec3_t *zero) {
   for (uint8_t retry = 0; retry < 15; ++retry) {
-    if (sixaxis_wait_for_still(CAL_INTERVAL)) {
+    if (sixaxis_wait_for_still(CAL_STILL_TIMEOUT_US)) {
       // break only if it's already still, otherwise, wait and try again
       break;
     }
@@ -322,7 +320,7 @@ void sixaxis_gyro_cal() {
 
 void sixaxis_acc_cal() {
   for (uint8_t retry = 0; retry < 15; ++retry) {
-    if (sixaxis_wait_for_still(CAL_INTERVAL)) {
+    if (sixaxis_wait_for_still(CAL_STILL_TIMEOUT_US)) {
       // break only if it's already still, otherwise, wait and try again
       break;
     }

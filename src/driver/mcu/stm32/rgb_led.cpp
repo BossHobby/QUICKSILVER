@@ -9,6 +9,7 @@
 #include "driver/gpio.h"
 #include "driver/interrupt.h"
 #include "driver/timer.h"
+#include "util/util.h"
 
 #if defined(USE_RGB_LED)
 
@@ -34,10 +35,11 @@ void rgb_led_init() {
     return;
   }
 
-  rgb_timer_tag = target.dma[DMA_DEVICE_RGB].tag;
-  if (rgb_timer_tag == 0) {
+  if (target.dma[DMA_DEVICE_RGB].tag == 0 || target.dma[DMA_DEVICE_RGB].dma == DMA_STREAM_INVALID) {
+    rgb_timer_tag = 0;
     return;
   }
+  rgb_timer_tag = target.dma[DMA_DEVICE_RGB].tag;
 
   gpio_config_t gpio_init;
   gpio_init.mode = GPIO_ALTERNATE;
@@ -74,7 +76,9 @@ void rgb_led_init() {
   tim_oc_init.OCNIdleState = LL_TIM_OCIDLESTATE_LOW;
   LL_TIM_OC_Init(def->instance, timer_channel_val(ch), &tim_oc_init);
   LL_TIM_OC_EnablePreload(def->instance, timer_channel_val(ch));
-  LL_TIM_EnableAllOutputs(def->instance);
+  if (IS_TIM_BREAK_INSTANCE(def->instance)) {
+    LL_TIM_EnableAllOutputs(def->instance);
+  }
 
   const dma_stream_def_t *rgb_dma = &dma_stream_defs[target.dma[DMA_DEVICE_RGB].dma];
   dma_enable_rcc(rgb_dma);
@@ -114,6 +118,8 @@ void rgb_led_set_value(uint32_t value, uint32_t count) {
   if (rgb_led_busy()) {
     return;
   }
+
+  count = MIN(count, (uint32_t)RGB_LED_MAX);
 
   uint32_t offset = 0;
   for (uint32_t i = 0; i < 20; i++) {

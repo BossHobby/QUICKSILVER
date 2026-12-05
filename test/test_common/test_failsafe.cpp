@@ -1352,6 +1352,38 @@ void test_crsf_msp_request_queues_response_immediately(void) {
   TEST_ASSERT_EQUAL_UINT8(42U, frame[10]);
 }
 
+// ELRS VTX Admin broadcasts its MSP_SET_VTX_CONFIG; frames for other devices are not ours.
+void test_crsf_msp_accepts_broadcast_destination(void) {
+  crsf_test_reset(9000000);
+
+  const uint8_t broadcast[] = {
+      CRSF_ADDRESS_BROADCAST,
+      CRSF_ADDRESS_CRSF_TRANSMITTER,
+      MSP_STATUS_START_MASK | (1 << MSP_STATUS_VERSION_SHIFT),
+      0,
+      MSP_API_VERSION,
+  };
+  crsf_test_write_frame(CRSF_FRAMETYPE_MSP_REQ, broadcast, sizeof(broadcast));
+  TEST_ASSERT_FALSE(rx_serial_check());
+
+  uint8_t frame[CRSF_FRAME_SIZE_MAX] = {0};
+  const uint8_t frame_size = crsf_test_read_tx_frame(frame);
+  crsf_test_assert_frame_crc(frame, frame_size);
+  TEST_ASSERT_EQUAL_UINT8(CRSF_FRAMETYPE_MSP_RESP, frame[2]);
+  TEST_ASSERT_EQUAL_UINT8(MSP_API_VERSION, frame[7]);
+
+  const uint8_t other[] = {
+      CRSF_ADDRESS_CRSF_RECEIVER,
+      CRSF_ADDRESS_CRSF_TRANSMITTER,
+      MSP_STATUS_START_MASK | (1 << MSP_STATUS_VERSION_SHIFT),
+      0,
+      MSP_API_VERSION,
+  };
+  crsf_test_write_frame(CRSF_FRAMETYPE_MSP_REQ, other, sizeof(other));
+  TEST_ASSERT_FALSE(rx_serial_check());
+  TEST_ASSERT_EQUAL_UINT32(0U, ring_buffer_available(serial_rx.tx_buffer));
+}
+
 static void crsf_quic_test_write(uint8_t control, uint8_t seq, uint8_t ack, const uint8_t *data, uint8_t size) {
   uint8_t payload[CRSF_PAYLOAD_SIZE_MAX] = {CRSF_ADDRESS_FLIGHT_CONTROLLER, CRSF_ADDRESS_USB, control, seq, ack};
   if (size)

@@ -65,8 +65,9 @@ static uint8_t vbat_detect_cell_count(float voltage) {
 }
 
 static void vbat_update_cell_count() {
-  if (profile.voltage.lipo_cell_count != 0) {
-    state.lipo_cell_count = profile.voltage.lipo_cell_count;
+  const uint8_t configured_cells = profile.voltage.lipo_cell_count;
+  if (configured_cells != 0) {
+    state.lipo_cell_count = configured_cells;
     return;
   }
   // A battery connected after booting on USB raises the count while disarmed.

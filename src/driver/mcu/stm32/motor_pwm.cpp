@@ -18,6 +18,7 @@ void motor_pwm_init() {
   gpio_init.pull = GPIO_NO_PULL;
 
   LL_TIM_OC_InitTypeDef tim_oc_init;
+  LL_TIM_OC_StructInit(&tim_oc_init);
   tim_oc_init.OCMode = LL_TIM_OCMODE_PWM1;
   tim_oc_init.OCState = LL_TIM_OCSTATE_ENABLE;
   tim_oc_init.OCPolarity = LL_TIM_OCPOLARITY_HIGH;
@@ -53,11 +54,9 @@ void motor_pwm_init() {
     timer_up_init(tim, PWM_DIVIDER, PWM_TOP);
     LL_TIM_OC_Init(timer_defs[tim].instance, timer_channel_val(ch), &tim_oc_init);
     LL_TIM_EnableCounter(timer_defs[tim].instance);
-#if defined(TIMER14)
-    if (tim != TIMER14) {
+    if (IS_TIM_BREAK_INSTANCE(timer_defs[tim].instance)) {
       LL_TIM_EnableAllOutputs(timer_defs[tim].instance);
     }
-#endif
   }
 }
 

@@ -27,6 +27,9 @@ uint8_t __attribute__((section(".config_flash"))) _config_flash[16384];
 
 void fmc_lock() {
   HAL_FLASH_Lock();
+#if defined(STM32F7) || defined(STM32H7)
+  SCB_InvalidateDCache_by_Addr((uint32_t *)_config_flash, sizeof(_config_flash));
+#endif
 }
 
 void fmc_unlock() {

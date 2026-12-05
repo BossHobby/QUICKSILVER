@@ -132,10 +132,6 @@ static void frsky_d16_set_rc_data() {
     }
   }
 
-  // if we made it this far, data is ready
-  flags.rx_ready = 1;
-  flags.failsafe_signal_lost = 0;
-
   for (uint32_t channel = 0; channel < RX_CHANNEL_MAX; channel++) {
     const int32_t raw = constrain(channels[channel] + 64, 0, 2047);
     rx_channels[channel] = (uint16_t)(((uint32_t)raw * 65535) / 2047);

@@ -2,6 +2,7 @@
 
 #include "core/project.h"
 #include "driver/adc.h"
+#include "driver/interrupt.h"
 #include "driver/rcc.h"
 #include "driver/timer.h"
 
@@ -67,44 +68,48 @@ void gpio_ports_init() {
 }
 
 void gpio_pin_init(gpio_pins_t pin, gpio_config_t config) {
-  if (pin >= PINS_MAX) {
-    return; // Invalid pin
+  if (pin == PIN_NONE || pin >= PINS_MAX) {
+    return;
   }
-  
+
   gpio_port_t *port = gpio_pin_defs[pin].port;
   const uint32_t pin_mask = gpio_pin_defs[pin].pin;
 
-  if ((config.mode == GPIO_OUTPUT) || (config.mode == GPIO_ALTERNATE)) {
-    LL_GPIO_SetPinSpeed(port, pin_mask, speed_map[config.drive]);
-    LL_GPIO_SetPinOutputType(port, pin_mask, output_map[config.output]);
+  ATOMIC_BLOCK_ALL {
+    if ((config.mode == GPIO_OUTPUT) || (config.mode == GPIO_ALTERNATE)) {
+      LL_GPIO_SetPinSpeed(port, pin_mask, speed_map[config.drive]);
+      LL_GPIO_SetPinOutputType(port, pin_mask, output_map[config.output]);
+    }
+    LL_GPIO_SetPinPull(port, pin_mask, pull_map[config.pull]);
+    LL_GPIO_SetPinMode(port, pin_mask, mode_map[config.mode]);
   }
-  LL_GPIO_SetPinPull(port, pin_mask, pull_map[config.pull]);
-  LL_GPIO_SetPinMode(port, pin_mask, mode_map[config.mode]);
 }
 
 void gpio_pin_init_af(gpio_pins_t pin, gpio_config_t config, uint8_t af) {
-  if (pin >= PINS_MAX) {
-    return; // Invalid pin
+  if (pin == PIN_NONE || pin >= PINS_MAX) {
+    return;
   }
-  
+
   gpio_port_t *port = gpio_pin_defs[pin].port;
   const uint32_t pin_mask = gpio_pin_defs[pin].pin;
 
-  if ((config.mode == GPIO_OUTPUT) || (config.mode == GPIO_ALTERNATE)) {
-    LL_GPIO_SetPinSpeed(port, pin_mask, speed_map[config.drive]);
-    LL_GPIO_SetPinOutputType(port, pin_mask, output_map[config.output]);
-  }
-  LL_GPIO_SetPinPull(port, pin_mask, pull_map[config.pull]);
-
-  if (config.mode == GPIO_ALTERNATE) {
-    if (POSITION_VAL(pin_mask) < 0x00000008U) {
-      LL_GPIO_SetAFPin_0_7(port, pin_mask, af);
-    } else {
-      LL_GPIO_SetAFPin_8_15(port, pin_mask, af);
+  ATOMIC_BLOCK_ALL {
+    if ((config.mode == GPIO_OUTPUT) || (config.mode == GPIO_ALTERNATE)) {
+      LL_GPIO_SetPinSpeed(port, pin_mask, speed_map[config.drive]);
+      LL_GPIO_SetPinOutputType(port, pin_mask, output_map[config.output]);
     }
-  }
+    LL_GPIO_SetPinPull(port, pin_mask, pull_map[config.pull]);
 
-  LL_GPIO_SetPinMode(port, pin_mask, mode_map[config.mode]);
+    if (config.mode == GPIO_ALTERNATE) {
+      if (POSITION_VAL(pin_mask) < 0x00000008U) {
+        LL_GPIO_SetAFPin_0_7(port, pin_mask, af);
+      } else {
+        LL_GPIO_SetAFPin_8_15(port, pin_mask, af);
+      }
+    }
+
+    LL_GPIO_SetPinMode(port, pin_mask, mode_map[config.mode]);
+  }
 }
 
 #define GPIO_AF(pin, af, tag)

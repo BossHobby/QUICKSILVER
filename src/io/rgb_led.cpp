@@ -18,14 +18,18 @@ static uint32_t rgb_ledflash(uint32_t color1, uint32_t color2, uint32_t period_m
 
 TickType_t rgb_led_update() {
 #if defined(USE_RGB_LED)
+  if (RGB_LED_COUNT == 0 || target.rgb_led == PIN_NONE) {
+    return portMAX_DELAY;
+  }
+
   static uint32_t last_update_us = 0;
   const uint32_t now = time_micros();
   if (now - last_update_us < RGB_LED_UPDATE_PERIOD_US) {
-    return pdMS_TO_TICKS((RGB_LED_UPDATE_PERIOD_US - (now - last_update_us)) / 1000);
+    return pdMS_TO_TICKS((RGB_LED_UPDATE_PERIOD_US - (now - last_update_us) + 999) / 1000);
   }
   last_update_us = now;
 
-  if (RGB_LED_COUNT == 0 || rgb_led_busy()) {
+  if (rgb_led_busy()) {
     return pdMS_TO_TICKS(RGB_LED_UPDATE_PERIOD_US / 1000);
   }
 

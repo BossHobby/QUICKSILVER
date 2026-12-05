@@ -17,9 +17,12 @@
 
 vtx_status_t vtx_actual;
 
+static constexpr uint32_t VTX_POLL_DELAY_MS = 100;
+static constexpr uint32_t VTX_APPLY_DELAY_MS = 50;
+
 static uint8_t apply_tries = 0;
 static uint32_t vtx_delay_start = 0;
-static uint32_t vtx_delay_ms = 100;
+static uint32_t vtx_delay_ms = VTX_POLL_DELAY_MS;
 static vtx_protocol_t initialized_protocol = VTX_PROTOCOL_INVALID;
 
 // Time until the current retry delay expires; 1 tick when already due.
@@ -59,8 +62,9 @@ int8_t vtx_find_frequency_index(uint16_t frequency) {
 }
 
 vtx_power_level_t vtx_power_level_index(vtx_power_table_t *power_table, uint16_t power) {
-  for (uint8_t level = 0; level < VTX_POWER_LEVEL_MAX; level++) {
-    if (power >= power_table->values[level] && power <= power_table->values[level]) {
+  const uint8_t levels = MIN<uint8_t>(power_table->levels, VTX_POWER_LEVEL_MAX);
+  for (uint8_t level = 0; level < levels; level++) {
+    if (power == power_table->values[level]) {
       return (vtx_power_level_t)level;
     }
   }
@@ -102,7 +106,9 @@ static void vtx_init_protocol(vtx_protocol_t protocol) {
 }
 
 static bool vtx_update_frequency() {
-  if (frequency_table[vtx_actual.band][vtx_actual.channel] == frequency_table[profile.vtx.band][profile.vtx.channel]) {
+  // A VTX on a frequency outside the table reports no band and channel.
+  const bool actual_listed = vtx_actual.band < VTX_BAND_MAX && vtx_actual.channel < VTX_CHANNEL_MAX;
+  if (actual_listed && frequency_table[vtx_actual.band][vtx_actual.channel] == frequency_table[profile.vtx.band][profile.vtx.channel]) {
     apply_tries = 0;
     return true;
   }
@@ -113,8 +119,10 @@ static bool vtx_update_frequency() {
   }
 
   if (vtx_device->set_frequency(profile.vtx.band, profile.vtx.channel)) {
-    vtx_delay_ms = 10;
+    vtx_delay_ms = VTX_APPLY_DELAY_MS;
     apply_tries++;
+  } else {
+    vtx_delay_ms = 10;
   }
   return false;
 }
@@ -131,8 +139,10 @@ static bool vtx_update_powerlevel() {
   }
 
   if (vtx_device->set_power_level(profile.vtx.power_level)) {
-    vtx_delay_ms = 10;
+    vtx_delay_ms = VTX_APPLY_DELAY_MS;
     apply_tries++;
+  } else {
+    vtx_delay_ms = 10;
   }
   return false;
 }
@@ -149,8 +159,10 @@ static bool vtx_update_pitmode(vtx_pit_mode_t pit_mode) {
   }
 
   if (vtx_device->set_pit_mode(pit_mode)) {
-    vtx_delay_ms = 10;
+    vtx_delay_ms = VTX_APPLY_DELAY_MS;
     apply_tries++;
+  } else {
+    vtx_delay_ms = 10;
   }
   return false;
 }
@@ -188,6 +200,7 @@ TickType_t vtx_update() {
     vtx_init_protocol(protocol);
     initialized_protocol = protocol;
     apply_tries = 0;
+    vtx_delay_ms = VTX_APPLY_DELAY_MS;
     return vtx_deadline();
   }
 
@@ -195,8 +208,10 @@ TickType_t vtx_update() {
     return portMAX_DELAY;
 
   const vtx_detect_status_t status = vtx_device->update(&vtx_actual);
-  if (status < VTX_DETECT_SUCCESS)
+  if (status < VTX_DETECT_SUCCESS) {
+    vtx_delay_ms = VTX_POLL_DELAY_MS;
     return vtx_deadline();
+  }
 
   // Receive/dispatch above may itself execute a configuration command. Take
   // ownership only for applying settings, and recheck after any mutex wait.
@@ -212,6 +227,7 @@ TickType_t vtx_update() {
   if (!vtx_update_pitmode(pit_mode) || !vtx_update_frequency() || !vtx_update_powerlevel())
     return vtx_deadline();
 
+  vtx_delay_ms = VTX_POLL_DELAY_MS;
   return vtx_deadline();
 }
 

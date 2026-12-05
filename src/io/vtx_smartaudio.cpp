@@ -127,6 +127,10 @@ static void smart_audio_init() {
 static void smart_audio_auto_baud() {
   static uint8_t last_percent = 0;
 
+  if (packets_sent == 0) {
+    return;
+  }
+
   // move quickly while we have not yet found a working baud rate
   const uint8_t current_percent = ((packets_recv * 100) / packets_sent);
   if (packets_sent < (last_percent == 0 ? 3 : 10)) {
@@ -204,6 +208,13 @@ static void smart_audio_parse_packet(vtx_status_t *actual, uint8_t cmd, uint8_t 
   case SA_CMD_GET_SETTINGS:
   case SA_CMD_GET_SETTINGS_V2:
   case SA_CMD_GET_SETTINGS_V21: {
+    if (length < 5) {
+      return;
+    }
+    if (cmd == SA_CMD_GET_SETTINGS_V21 && length < 7) {
+      return;
+    }
+
     smart_audio_version = (cmd == SA_CMD_GET_SETTINGS ? 1 : (cmd == SA_CMD_GET_SETTINGS_V2 ? 2 : 3));
 
     const uint8_t channel = payload[0];
@@ -213,9 +224,13 @@ static void smart_audio_parse_packet(vtx_status_t *actual, uint8_t cmd, uint8_t 
 
     smart_audio_mode = mode;
 
-    const uint8_t channel_index = mode & SA_MODE_FREQUENCY ? vtx_find_frequency_index(frequency) : channel;
-    actual->band = (vtx_band_t)(channel_index / VTX_CHANNEL_MAX);
-    actual->channel = (vtx_channel_t)(channel_index % VTX_CHANNEL_MAX);
+    const int8_t channel_index = (mode & SA_MODE_FREQUENCY)
+                                     ? vtx_find_frequency_index(frequency)
+                                     : (channel < unsigned(VTX_BAND_MAX) * unsigned(VTX_CHANNEL_MAX) ? (int8_t)channel : -1);
+    if (channel_index >= 0) {
+      actual->band = (vtx_band_t)(channel_index / VTX_CHANNEL_MAX);
+      actual->channel = (vtx_channel_t)(channel_index % VTX_CHANNEL_MAX);
+    }
 
     if (cmd == SA_CMD_GET_SETTINGS_V21) {
       power = payload[5];
@@ -224,7 +239,8 @@ static void smart_audio_parse_packet(vtx_status_t *actual, uint8_t cmd, uint8_t 
       // zero is indeed a valid power level to set the vtx to, but it activates pit mode.
       // crucially, after sending 0 dbm, the vtx does NOT report its power level to be 0 dbm.
       // instead, it reports whatever value was set previously and it reports to be in pit mode.
-      actual->power_table.levels = MIN(payload[6], VTX_POWER_LEVEL_MAX);
+      const uint32_t max_table_levels = length >= 8 ? (length - 8) : 0U;
+      actual->power_table.levels = (uint8_t)MIN(MIN((uint32_t)payload[6], (uint32_t)VTX_POWER_LEVEL_MAX), max_table_levels);
       for (uint8_t i = 0; i < actual->power_table.levels; i++) {
         actual->power_table.values[i] = payload[7 + i + 1]; //+ 1 to skip the first power level, as mentioned above
       }
@@ -255,20 +271,33 @@ static void smart_audio_parse_packet(vtx_status_t *actual, uint8_t cmd, uint8_t 
     break;
   }
   case SA_CMD_SET_FREQUENCY: {
-    const uint8_t channel_index = vtx_find_frequency_index((uint16_t)(((uint16_t)payload[0] << 8) | payload[1]));
-    actual->band = (vtx_band_t)(channel_index / VTX_CHANNEL_MAX);
-    actual->channel = (vtx_channel_t)(channel_index % VTX_CHANNEL_MAX);
+    if (length < 2) {
+      return;
+    }
+    const int8_t channel_index = vtx_find_frequency_index((uint16_t)(((uint16_t)payload[0] << 8) | payload[1]));
+    if (channel_index >= 0) {
+      actual->band = (vtx_band_t)(channel_index / VTX_CHANNEL_MAX);
+      actual->channel = (vtx_channel_t)(channel_index % VTX_CHANNEL_MAX);
+    }
     break;
   }
 
   case SA_CMD_SET_CHANNEL: {
+    if (length < 1) {
+      return;
+    }
     const uint8_t channel_index = payload[0];
-    actual->band = (vtx_band_t)(channel_index / VTX_CHANNEL_MAX);
-    actual->channel = (vtx_channel_t)(channel_index % VTX_CHANNEL_MAX);
+    if (channel_index < unsigned(VTX_BAND_MAX) * unsigned(VTX_CHANNEL_MAX)) {
+      actual->band = (vtx_band_t)(channel_index / VTX_CHANNEL_MAX);
+      actual->channel = (vtx_channel_t)(channel_index % VTX_CHANNEL_MAX);
+    }
     break;
   }
 
   case SA_CMD_SET_POWER: {
+    if (length < 1) {
+      return;
+    }
     const uint8_t power = payload[0];
     if (smart_audio_version == 2) {
       actual->power_level = (vtx_power_level_t)MIN((int)power, VTX_POWER_LEVEL_MAX - 1);
@@ -334,17 +363,21 @@ static vtx_detect_status_t smart_audio_update(vtx_status_t *actual) {
     case PARSER_READ_LENGTH: {
       const bool use_betafpv = (workaround == SA_WORKAROUND_BETAFPV || workaround == SA_WORKAROUND_BOTH);
       length = vtx_payload[1] = data;
-      vtx_payload_offset = 0;
-      parser_state = length ? PARSER_READ_PAYLOAD : PARSER_READ_CRC;
       if (length && use_betafpv) {
         length--;
       }
+      if (length > sizeof(vtx_payload) - 2) {
+        parser_state = PARSER_IDLE;
+        return VTX_DETECT_WAIT;
+      }
+      vtx_payload_offset = 0;
+      parser_state = length ? PARSER_READ_PAYLOAD : PARSER_READ_CRC;
       break;
     }
 
     case PARSER_READ_PAYLOAD:
       vtx_payload[vtx_payload_offset + 2] = data;
-      if (++vtx_payload_offset == length) {
+      if (++vtx_payload_offset >= length) {
         parser_state = PARSER_READ_CRC;
       }
       break;
@@ -353,7 +386,7 @@ static vtx_detect_status_t smart_audio_update(vtx_status_t *actual) {
       parser_state = PARSER_IDLE;
       const uint8_t theirs = crc8_dvb_s2_data(0, vtx_payload, length + 2);
       if (data == theirs) {
-        smart_audio_parse_packet(actual, vtx_payload[0], vtx_payload + 2, length - 2);
+        smart_audio_parse_packet(actual, vtx_payload[0], vtx_payload + 2, length);
       }
       return VTX_DETECT_WAIT;
     }

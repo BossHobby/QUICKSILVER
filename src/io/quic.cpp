@@ -148,13 +148,14 @@ static void quic_send(quic_t *quic, quic_command cmd, quic_flag flag, uint8_t *d
   }
 }
 
+static constexpr uint32_t QUIC_STR_BUF_SIZE = 256;
+
 cbor_result_t quic_send_str(quic_t *quic, quic_command cmd, quic_flag flag, const char *str) {
-  const uint32_t size = strlen(str) + 128;
-  uint8_t frame[QUIC_HEADER_LEN + size];
+  uint8_t frame[QUIC_HEADER_LEN + QUIC_STR_BUF_SIZE];
   uint8_t *buffer = frame + QUIC_HEADER_LEN;
 
   cbor_value_t enc;
-  cbor_encoder_init(&enc, buffer, size);
+  cbor_encoder_init(&enc, buffer, QUIC_STR_BUF_SIZE);
 
   cbor_result_t res = cbor_encode_str(&enc, str);
   if (res < CBOR_OK) {
@@ -165,14 +166,11 @@ cbor_result_t quic_send_str(quic_t *quic, quic_command cmd, quic_flag flag, cons
 }
 
 static cbor_result_t quic_send_strf(quic_t *quic, quic_command cmd, quic_flag flag, const char *fmt, ...) {
-  const uint32_t size = strlen(fmt) + 128;
-  char str[size];
-
-  memset(str, 0, size);
+  char str[QUIC_STR_BUF_SIZE - 8];
 
   va_list args;
   va_start(args, fmt);
-  vsnprintf(str, size, fmt, args);
+  vsnprintf(str, sizeof(str), fmt, args);
   va_end(args);
   return quic_send_str(quic, cmd, flag, str);
 }
@@ -328,8 +326,7 @@ COLD_CODE static void set_quic(quic_t *quic, cbor_value_t *dec) {
     servo_stop();
     servo_init();
 
-    osd_clear();
-    osd_display_reset();
+    osd_exit();
 
     res = cbor_encode_profile_t(&enc, &profile);
     check_cbor_error(QUIC_CMD_SET);
@@ -365,7 +362,7 @@ COLD_CODE static void set_quic(quic_t *quic, cbor_value_t *dec) {
 }
 
 COLD_CODE static void process_blackbox(quic_t *quic, cbor_value_t *dec, bool fault_mode) {
-  if (flags.arm_state) {
+  if (!fault_mode && (flags.arm_state || flags.in_air)) {
     quic_errorf(QUIC_CMD_BLACKBOX, "DISARM BEFORE ACCESSING LOGS");
     return;
   }
@@ -509,7 +506,7 @@ COLD_CODE static void process_motor_test(quic_t *quic, cbor_value_t *dec) {
     break;
 
   case QUIC_MOTOR_TEST_SET_VALUE: {
-    float values[MOTOR_PIN_MAX];
+    float values[MOTOR_PIN_MAX] = {};
     res = cbor_decode_float_array(dec, values, MOTOR_PIN_MAX);
     check_cbor_error(QUIC_CMD_MOTOR);
 
@@ -627,8 +624,7 @@ static void process_osd(quic_t *quic, cbor_value_t *dec) {
 
     quic_send(quic, QUIC_CMD_OSD, QUIC_FLAG_NONE, encode_buffer, cbor_encoder_len(&enc));
 
-    osd_clear();
-    osd_display_reset();
+    osd_exit();
     break;
   }
   case QUIC_OSD_WRITE_CHAR: {
@@ -636,16 +632,19 @@ static void process_osd(quic_t *quic, cbor_value_t *dec) {
     const uint8_t *ptr = NULL;
 
     res = cbor_decode_bstr(dec, &ptr, &len);
-    check_cbor_error(QUIC_CMD_SET);
+    check_cbor_error(QUIC_CMD_OSD);
+    if (len < 54) {
+      quic_errorf(QUIC_CMD_OSD, "INVALID FONT SIZE %u", len);
+      break;
+    }
     osd_write_character(index, ptr, 54);
 
     res = cbor_encode_str(&enc, "OK");
-    check_cbor_error(QUIC_CMD_SET);
+    check_cbor_error(QUIC_CMD_OSD);
 
     quic_send(quic, QUIC_CMD_OSD, QUIC_FLAG_NONE, encode_buffer, cbor_encoder_len(&enc));
 
-    osd_clear();
-    osd_display_reset();
+    osd_exit();
     break;
   }
 #endif
@@ -736,7 +735,7 @@ COLD_CODE static void process_mission(quic_t *quic, cbor_value_t *dec) {
   res = cbor_decode_member(dec, &cmd, cbor_decode_uint8_t);
   check_cbor_error(QUIC_CMD_MISSION);
 
-  if (cmd != QUIC_MISSION_GET && flags.arm_state) {
+  if (cmd != QUIC_MISSION_GET && (flags.arm_state || flags.in_air)) {
     quic_errorf(QUIC_CMD_MISSION, "ARMED");
     return;
   }
@@ -805,8 +804,13 @@ COLD_CODE bool quic_process(quic_t *quic, uint8_t *data, uint32_t size, bool fau
 
   // USB and CRSF requests are served by the USB thread. Receive the whole
   // request before excluding ground Flight; the fault loop runs with
-  // scheduling suspended.
+  // scheduling suspended. Read-only GET and MISSION_GET remain allowed armed.
   mutex_guard_t configuration(profile_mutex, !fault_mode);
+  if (!fault_mode && (flags.arm_state || flags.in_air) &&
+      cmd != QUIC_CMD_GET && cmd != QUIC_CMD_MISSION && cmd != QUIC_CMD_BLACKBOX) {
+    quic_errorf((quic_command)cmd, "ARMED");
+    return true;
+  }
   flight_reset_runtime();
 
   frame_encode_buffer = (uint8_t *)malloc(QUIC_HEADER_LEN + ENCODE_BUFFER_SIZE);
@@ -830,6 +834,10 @@ COLD_CODE bool quic_process(quic_t *quic, uint8_t *data, uint32_t size, bool fau
     set_quic(quic, &dec);
     break;
   case QUIC_CMD_CAL_IMU:
+    if (fault_mode) {
+      quic_errorf((quic_command)cmd, "FAULT");
+      break;
+    }
     sixaxis_gyro_cal();
     sixaxis_acc_cal();
 
@@ -841,19 +849,39 @@ COLD_CODE bool quic_process(quic_t *quic, uint8_t *data, uint32_t size, bool fau
     process_blackbox(quic, &dec, fault_mode);
     break;
   case QUIC_CMD_OSD:
+    if (fault_mode) {
+      quic_errorf((quic_command)cmd, "FAULT");
+      break;
+    }
     process_osd(quic, &dec);
     break;
   case QUIC_CMD_MOTOR:
+    if (fault_mode) {
+      quic_errorf((quic_command)cmd, "FAULT");
+      break;
+    }
     process_motor_test(quic, &dec);
     break;
   case QUIC_CMD_CAL_STICKS:
+    if (fault_mode) {
+      quic_errorf((quic_command)cmd, "FAULT");
+      break;
+    }
     stick_wizard_start(true);
     quic_send(quic, QUIC_CMD_CAL_STICKS, QUIC_FLAG_NONE, NULL, 0);
     break;
   case QUIC_CMD_SERIAL:
+    if (fault_mode) {
+      quic_errorf((quic_command)cmd, "FAULT");
+      break;
+    }
     process_serial(quic, &dec);
     break;
   case QUIC_CMD_RX:
+    if (fault_mode) {
+      quic_errorf((quic_command)cmd, "FAULT");
+      break;
+    }
     process_rx(quic, &dec);
     break;
   case QUIC_CMD_MISSION:

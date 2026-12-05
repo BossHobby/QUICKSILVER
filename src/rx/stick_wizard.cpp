@@ -1,5 +1,7 @@
 #include "rx/stick_wizard.h"
 
+#include <atomic>
+
 #include "control/control.h"
 #include "core/flash.h"
 #include "core/profile.h"
@@ -7,11 +9,14 @@
 #include "core/tasks.h"
 #include "driver/time.h"
 #include "io/led.h"
+#include "util/mutex.h"
 #include "util/util.h"
 
 #define OSD_TIMEOUT_MILLIS 5000
 #define USB_TIMEOUT_MILLIS 20000
 static uint32_t wizard_timeout = OSD_TIMEOUT_MILLIS;
+static std::atomic<bool> save_pending{false};
+static_assert(std::atomic<bool>::is_always_lock_free);
 
 //{max, min}
 static float test_buffer[RX_ROLE_MAX][2];
@@ -38,6 +43,12 @@ static void stick_wizard_capture() {
     if (value < profile.receiver.role_map[i].min)
       profile.receiver.role_map[i].min = value;
   }
+#ifndef VEHICLE_ROVER
+  // Throttle is not spring-centered on multirotors or wings; keep its midpoint
+  // halfway between the captured endpoints so idle maps to 0.0 instead of 0.5.
+  profile.receiver.role_map[RX_ROLE_THROTTLE].center =
+      0.5f * (profile.receiver.role_map[RX_ROLE_THROTTLE].min + profile.receiver.role_map[RX_ROLE_THROTTLE].max);
+#endif
 }
 
 static void stick_wizard_reset_scale() {
@@ -91,6 +102,14 @@ static bool stick_wizard_check_for_perfect_sticks() {
 COLD_CODE static void rx_stick_calibration_wizard() {
   static uint32_t wizard_start_millis;
 
+  if (flags.arm_state || flags.in_air) {
+    stick_wizard_reset_scale();
+    save_pending.store(false, std::memory_order_relaxed);
+    flags.gestures_disabled = 0;
+    state.stick_calibration_wizard = STICK_WIZARD_FAILED;
+    return;
+  }
+
   // take appropriate action based on the wizard phase
   switch (state.stick_calibration_wizard) {
   case STICK_WIZARD_INACTIVE:
@@ -121,26 +140,22 @@ COLD_CODE static void rx_stick_calibration_wizard() {
 
   case STICK_WIZARD_WAIT_FOR_CONFIRM:
     if (stick_wizard_check_for_perfect_sticks()) {
+      flags.gestures_disabled = 0;
       state.stick_calibration_wizard = STICK_WIZARD_CONFIRMED;
-    }
-    if (time_millis() - wizard_start_millis > wizard_timeout) {
+      save_pending.store(true, std::memory_order_relaxed);
+    } else if (time_millis() - wizard_start_millis > wizard_timeout) {
       wizard_start_millis = time_millis();
       state.stick_calibration_wizard = STICK_WIZARD_TIMEOUT;
     }
     break;
 
   case STICK_WIZARD_CONFIRMED:
-    led_flash();
-
-    flash_save();
-    flight_reset_runtime();
-
-    flags.gestures_disabled = 0;
-    state.stick_calibration_wizard = STICK_WIZARD_SUCCESS;
+    // Ground maintenance persists the captured scaling and marks completion.
     break;
 
   case STICK_WIZARD_TIMEOUT:
     stick_wizard_reset_scale();
+    save_pending.store(false, std::memory_order_relaxed);
 
     flags.gestures_disabled = 0;
     state.stick_calibration_wizard = STICK_WIZARD_FAILED;
@@ -155,6 +170,22 @@ void rx_apply_stick_scale() {
 }
 
 void stick_wizard_start(bool from_usb) {
-  state.stick_calibration_wizard = STICK_WIZARD_START;
+  if (flags.arm_state || flags.in_air)
+    return;
+  save_pending.store(false, std::memory_order_relaxed);
   wizard_timeout = from_usb ? USB_TIMEOUT_MILLIS : OSD_TIMEOUT_MILLIS;
+  state.stick_calibration_wizard = STICK_WIZARD_START;
+}
+
+COLD_CODE void stick_wizard_save_update() {
+  if (!save_pending.load(std::memory_order_relaxed))
+    return;
+  mutex_guard_t configuration(profile_mutex);
+  if (flags.arm_state || flags.in_air || !save_pending.load(std::memory_order_relaxed))
+    return;
+  led_flash();
+  flight_reset_runtime();
+  flash_save();
+  state.stick_calibration_wizard = STICK_WIZARD_SUCCESS;
+  save_pending.store(false, std::memory_order_relaxed);
 }

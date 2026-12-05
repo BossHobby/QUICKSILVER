@@ -363,7 +363,21 @@ void serial_dma_tx_isr(dma_stream_t stream) {
 #define USART usart_port_defs[port]
 
 void handle_usart_invert(serial_ports_t port, bool invert) {
-  // no inversion right now
+  const target_serial_port_t *dev = &target.serial_ports[port];
+  if (!target_serial_port_valid(dev) || dev->inverter == PIN_NONE) {
+    return;
+  }
+
+  gpio_config_t gpio_init = gpio_config_default();
+  gpio_init.mode = GPIO_OUTPUT;
+  gpio_init.output = GPIO_PUSHPULL;
+  gpio_init.pull = GPIO_NO_PULL;
+  gpio_pin_init(dev->inverter, gpio_init);
+  if (invert) {
+    gpio_pin_set(dev->inverter);
+  } else {
+    gpio_pin_reset(dev->inverter);
+  }
 }
 
 void serial_hard_init(serial_port_t *serial, serial_port_config_t config, bool swap) {
@@ -377,11 +391,16 @@ void serial_hard_init(serial_port_t *serial, serial_port_config_t config, bool s
   usart_init(USART.channel, config.baudrate, USART_DATA_8BITS, stop_bits_map[config.stop_bits]);
   usart_parity_selection_config(USART.channel, USART_PARITY_NONE);
 
-  if (config.direction & SERIAL_DIR_RX) {
+  if (config.half_duplex) {
     usart_receiver_enable(USART.channel, TRUE);
-  }
-  if (config.direction & SERIAL_DIR_TX) {
-    usart_transmitter_enable(USART.channel, TRUE);
+    usart_transmitter_enable(USART.channel, FALSE);
+  } else {
+    if (config.direction & SERIAL_DIR_RX) {
+      usart_receiver_enable(USART.channel, TRUE);
+    }
+    if (config.direction & SERIAL_DIR_TX) {
+      usart_transmitter_enable(USART.channel, TRUE);
+    }
   }
 
   handle_usart_invert(port, config.invert);
@@ -426,7 +445,12 @@ bool serial_hard_set_baudrate(serial_port_t *serial, uint32_t baudrate) {
 }
 
 bool serial_write_bytes(serial_port_t *serial, const uint8_t *data, const uint32_t size) {
-  if (!serial || !data || !serial->tx_buffer || serial->config.port <= SERIAL_PORT_INVALID || serial->config.port >= SERIAL_PORT_MAX) {
+  if (!serial || !data || !serial->tx_buffer || serial->config.port <= SERIAL_PORT_INVALID) {
+    return false;
+  }
+
+  const bool is_soft = serial_is_soft(serial->config.port);
+  if (!is_soft && serial->config.port >= SERIAL_PORT_MAX) {
     return false;
   }
 
@@ -434,7 +458,6 @@ bool serial_write_bytes(serial_port_t *serial, const uint8_t *data, const uint32
     return true;
   }
 
-  const bool is_soft = serial_is_soft(serial->config.port);
   const usart_port_def_t *port = is_soft ? NULL : &usart_port_defs[serial->config.port];
 
   uint32_t written = 0;
@@ -442,7 +465,7 @@ bool serial_write_bytes(serial_port_t *serial, const uint8_t *data, const uint32
     written += ring_buffer_write_multi(serial->tx_buffer, data + written, size - written);
 
     if (is_soft) {
-      if (serial->config.half_duplex) {
+      if (serial->config.half_duplex && serial->tx_done) {
         soft_serial_enable_write(serial->config.port);
       }
       serial->tx_done = false;

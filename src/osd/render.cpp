@@ -64,6 +64,7 @@ static constexpr float MPH_PER_MPS = 2.23694f;
 
 static uint32_t last_render_time;
 static filter_t<> rssi_filter;
+static uint8_t blackbox_reset_state = 0;
 
 extern profile_t profile;
 extern vtx_status_t vtx_actual;
@@ -306,6 +307,7 @@ void osd_display_reset() {
 #ifdef USE_VTX
   osd_vtx_stage_reset();
 #endif
+  blackbox_reset_state = 0;
 
   osd_status_reset();
 
@@ -432,6 +434,7 @@ void osd_exit() {
     osd_vtx_stage_reset();
   }
 #endif
+  blackbox_reset_state = 0;
   osd_state.selection = 0;
   osd_state.cursor = 1;
   osd_state.cursor_history_size = 0;
@@ -529,12 +532,13 @@ static void print_osd_rssi(osd_element_t *el) {
 
   osd_start_el(el);
   osd_write_char(ICON_LQI);
+  const uint32_t rssi_display = rx_rssi > 0.5f ? (uint32_t)(rx_rssi - 0.5f) : 0;
   if (state.rx_protocol == RX_PROTOCOL_CRSF) {
     osd_write_uint(crsf_stats.rf_mode, 1);
     osd_write_char(':');
-    osd_write_uint(rx_rssi - 0.5f, 2);
+    osd_write_uint(rssi_display, 2);
   } else {
-    osd_write_uint(rx_rssi - 0.5f, 4);
+    osd_write_uint(rssi_display, 4);
   }
 }
 
@@ -870,7 +874,7 @@ static void osd_display_regular() {
       if (profile.osd.guac_mode && throttle > 99.0f) {
         osd_write_str("GUAC");
       } else {
-        osd_write_uint(throttle, 4);
+        osd_write_int((int32_t)throttle, 4);
       }
       break;
     }
@@ -2120,9 +2124,8 @@ TickType_t osd_display() {
   case OSD_SCREEN_BLACKBOX: {
 #ifdef USE_BLACKBOX
     mutex_guard_t guard(blackbox_storage_mutex);
-    static uint8_t reset_state = 0;
 
-    switch (reset_state) {
+    switch (blackbox_reset_state) {
     default:
     case 0:
       osd_menu_start();
@@ -2146,7 +2149,7 @@ TickType_t osd_display() {
 
       if (osd_menu_button(4, 13, "RESET")) {
         osd_push_screen_replace(OSD_SCREEN_BLACKBOX);
-        reset_state = 1;
+        blackbox_reset_state = 1;
       }
       osd_menu_select_exit(4);
       osd_menu_finish();
@@ -2161,14 +2164,16 @@ TickType_t osd_display() {
 
       if (osd_menu_finish()) {
         osd_push_screen_replace(OSD_SCREEN_BLACKBOX);
-        reset_state = 2;
+        blackbox_reset_state = 2;
       }
       break;
 
     case 2:
+      if (!blackbox_device_ready() || ring_buffer_available(&blackbox_encode_buffer) != 0)
+        break;
       blackbox_device_reset();
       osd_push_screen_replace(OSD_SCREEN_BLACKBOX);
-      reset_state = 0;
+      blackbox_reset_state = 0;
       break;
     }
     // Storage ownership can wait for the Blackbox worker as well as erase.

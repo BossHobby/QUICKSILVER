@@ -636,6 +636,37 @@ void test_navigation_motor_loop_poshold() {
   flight.check(state.nav_state < NAV_STATE_CLIMB && !flags.controls_override, "switch off hands back");
 }
 
+void test_navigation_motor_loop_poshold_rc_loss_returns() {
+  flight_t flight({"poshold RC loss", 100, true});
+  flight.depart();
+  flight.poshold = true;
+  flight.run(3000);
+  flight.check(state.nav_state == NAV_STATE_POSHOLD, "position hold engaged");
+
+  // Failsafe RTH owns the loss from position hold like any other flight.
+  flight.rc_available = false;
+  flight.run(2000);
+  flight.check(state.failsafe_owner == FAILSAFE_OWNER_RTH && state.nav_state >= NAV_STATE_CLIMB &&
+                   state.nav_state != NAV_STATE_POSHOLD && state.nav_target == NAV_TARGET_HOME,
+               "RC timeout in position hold starts failsafe RTH");
+
+  // A flapping link with deflected sticks neither stops nor restarts the return.
+  flight.yaw = 0.4f;
+  for (unsigned i = 0; i < 3; i++) {
+    flight.rc_available = true;
+    flight.run(100);
+    flight.check(state.failsafe_owner == FAILSAFE_OWNER_RTH && state.nav_state != NAV_STATE_POSHOLD,
+                 "brief recovered link keeps the return");
+    flight.rc_available = false;
+    flight.run(400);
+  }
+  flight.yaw = 0;
+  flight.rc_available = true;
+  flight.run(1500);
+  flight.check(state.failsafe_owner == FAILSAFE_OWNER_RTH && state.nav_state != NAV_STATE_POSHOLD,
+               "stable centered link retains the return");
+}
+
 void test_navigation_motor_loop_goto_flies_smoothly() {
   flight_t flight({"goto smooth", 100, true, 1.0, -0.5});
   flight.depart();
@@ -1277,8 +1308,7 @@ void test_navigation_motor_loop_takeoff_from_a_slope() {
   double worst_iterm = 0;
   for (unsigned i = 0; i < 20000 && state.nav_state != NAV_STATE_TAKEOFF; i++) {
     flight.step();
-    const vec3_t *ierror = pid_get_ierror();
-    worst_iterm = fmax(worst_iterm, fmax(fabs(ierror->roll), fabs(ierror->pitch)));
+    worst_iterm = fmax(worst_iterm, fmax(fabs(state.pid_i_term.roll), fabs(state.pid_i_term.pitch)));
   }
   printf("%s: worst I-term before lift-off %.3f\n", flight.scenario.name, worst_iterm);
   flight.check(state.nav_state == NAV_STATE_TAKEOFF, "lifts off");

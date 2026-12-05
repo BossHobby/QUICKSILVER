@@ -76,19 +76,24 @@ TickType_t buzzer_update() {
   static uint32_t buzzer_time = 0;
   static uint32_t last_update_us = 0;
 
+  if (target.buzzer.pin == PIN_NONE) {
+    return portMAX_DELAY;
+  }
+
   const uint32_t now = time_micros();
   if (now - last_update_us < BUZZER_UPDATE_PERIOD_US) {
-    return pdMS_TO_TICKS((BUZZER_UPDATE_PERIOD_US - (now - last_update_us)) / 1000);
+    return pdMS_TO_TICKS((BUZZER_UPDATE_PERIOD_US - (now - last_update_us) + 999) / 1000);
   }
   last_update_us = now;
 
   const TickType_t deadline = pdMS_TO_TICKS(BUZZER_UPDATE_PERIOD_US / 1000);
+  const TickType_t idle_deadline = pdMS_TO_TICKS(20);
 
   if (flags.usb_active) {
     // dont beep on usb
     buzzer_time = 0;
     buzzer_off();
-    return deadline;
+    return idle_deadline;
   }
 
   const uint32_t pulse_rate = buzzer_pulse_rate();
@@ -96,7 +101,7 @@ TickType_t buzzer_update() {
     // beeper not active
     buzzer_time = 0;
     buzzer_off();
-    return deadline;
+    return idle_deadline;
   }
 
   if (buzzer_time == 0) {

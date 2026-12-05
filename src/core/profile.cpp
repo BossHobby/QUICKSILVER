@@ -790,12 +790,14 @@ void profile_set_defaults(profile_t *p) {
 }
 
 pid_rate_t *profile_current_pid_rates() {
-  return &profile.pid.pid_rates[profile.pid.pid_profile];
+  const uint8_t idx = profile.pid.pid_profile < PID_PROFILE_MAX ? profile.pid.pid_profile : 0;
+  return &profile.pid.pid_rates[idx];
 }
 
 #ifndef VEHICLE_ROVER
 rate_t *profile_current_rates() {
-  return &profile.rate.rates[profile.rate.profile];
+  const uint8_t idx = profile.rate.profile < STICK_RATE_PROFILE_MAX ? profile.rate.profile : 0;
+  return &profile.rate.rates[idx];
 }
 #endif
 

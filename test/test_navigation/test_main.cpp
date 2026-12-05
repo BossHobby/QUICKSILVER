@@ -3298,6 +3298,7 @@ extern void test_navigation_motor_loop_delayed_gps_and_wind();
 extern void test_navigation_motor_loop_brakes_in_wind();
 extern void test_navigation_motor_loop_guided_hold_stops_smoothly();
 extern void test_navigation_motor_loop_poshold();
+extern void test_navigation_motor_loop_poshold_rc_loss_returns();
 extern void test_navigation_motor_loop_goto_flies_smoothly();
 extern void test_navigation_motor_loop_climb_holds_position();
 extern void test_navigation_motor_loop_wrong_hover();
@@ -3445,6 +3446,7 @@ int main() {
   RUN_TEST(test_navigation_motor_loop_brakes_in_wind);
   RUN_TEST(test_navigation_motor_loop_guided_hold_stops_smoothly);
   RUN_TEST(test_navigation_motor_loop_poshold);
+  RUN_TEST(test_navigation_motor_loop_poshold_rc_loss_returns);
   RUN_TEST(test_navigation_motor_loop_goto_flies_smoothly);
   RUN_TEST(test_navigation_motor_loop_climb_holds_position);
   RUN_TEST(test_navigation_motor_loop_wrong_hover);

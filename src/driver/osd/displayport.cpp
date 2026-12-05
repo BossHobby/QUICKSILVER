@@ -211,13 +211,16 @@ static void displayport_wait_for_ready() {
     if ((time_millis() - start) > 500) {
       return;
     }
+    vTaskDelay(1);
   }
 }
 
 void displayport_intro() {
   displayport_wait_for_ready();
-  while (!displayport_clear_async())
-    ;
+  const uint32_t start = time_millis();
+  while (!displayport_clear_async() && (time_millis() - start) <= 500) {
+    vTaskDelay(1);
+  }
 
   uint8_t buffer[24];
   for (uint8_t row = 0; row < 4; row++) {
@@ -226,12 +229,17 @@ void displayport_intro() {
       buffer[i] = start + i;
     }
     displayport_wait_for_ready();
-    while (!displayport_push_string(OSD_ATTR_TEXT, (displayport_status.cols / 2) - 12, (displayport_status.rows / 2) - 2 + row, buffer, 24))
-      ;
+    const uint32_t row_start = time_millis();
+    while (!displayport_push_string(OSD_ATTR_TEXT, (displayport_status.cols / 2) - 12, (displayport_status.rows / 2) - 2 + row, buffer, 24) &&
+           (time_millis() - row_start) <= 500) {
+      vTaskDelay(1);
+    }
   }
 
-  while (displayport_push_subcmd(SUBCMD_DRAW_SCREEN, NULL, 0))
-    ;
+  const uint32_t draw_start = time_millis();
+  while (!displayport_push_subcmd(SUBCMD_DRAW_SCREEN, NULL, 0) && (time_millis() - draw_start) <= 500) {
+    vTaskDelay(1);
+  }
 }
 
 bool displayport_clear_async() {
@@ -295,11 +303,11 @@ void displayport_set_canvas(uint8_t cols, uint8_t rows) {
 }
 
 bool displayport_push_string(uint8_t attr, uint8_t x, uint8_t y, const uint8_t *data, uint8_t size) {
-  if (size > UINT8_MAX - 3) {
-    return false; // String too large
+  if (size > HD_COLS_MAX) {
+    return false;
   }
 
-  uint8_t buffer[UINT8_MAX];
+  uint8_t buffer[HD_COLS_MAX + 3];
   buffer[0] = y;
   buffer[1] = x;
   buffer[2] = displayport_map_attr(attr);

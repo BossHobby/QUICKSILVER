@@ -100,6 +100,9 @@ static usb_sts_type class_init_handler(void *udev) {
   /* set out endpoint to receive status */
   usbd_ept_recv(pudev, USBD_CDC_BULK_OUT_EPT, pcdc->g_rx_buff, USBD_CDC_OUT_MAXPACKET_SIZE);
 
+  extern void usb_cdc_connect_handler();
+  usb_cdc_connect_handler();
+
   return status;
 }
 
@@ -120,6 +123,9 @@ static usb_sts_type class_clear_handler(void *udev) {
 
   /* close out endpoint */
   usbd_ept_close(pudev, USBD_CDC_BULK_OUT_EPT);
+
+  extern void usb_cdc_disconnect_handler();
+  usb_cdc_disconnect_handler();
 
   return status;
 }

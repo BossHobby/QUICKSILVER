@@ -23,6 +23,8 @@ extern void test_datetime_epoch_conversion();
 extern void test_gps_time_sets_free_running_clock();
 extern void test_rx_serial_protocol_selects_port_configuration();
 extern void test_rx_serial_autodetect_selects_protocol_in_profile();
+extern void test_rx_serial_autodetect_blocks_power_up_arm_switch();
+extern void test_stick_wizard_preserves_idle_throttle_and_defers_save();
 extern void test_rx_reset_bind_clears_data_and_requests_dsm_bind();
 extern void test_rx_transport_leaves_conditioning_to_flight();
 extern void test_rx_mailbox_coalesces_complete_frames();
@@ -185,6 +187,7 @@ extern void test_cbor_profile_servo_rate_roundtrip(void);
 extern void test_cbor_profile_metadata_reports_firmware(void);
 extern void test_cbor_enum_wire_format(void);
 extern void test_cbor_failed_enum_decode_preserves_value(void);
+extern void test_cbor_gpio_and_array_bounds(void);
 
 // LZSS tests
 extern void test_lzss_roundtrip(void);
@@ -288,6 +291,7 @@ extern void test_crsf_attitude_frame_units_order_and_crc(void);
 extern void test_crsf_serial_telemetry_schedules_attitude(void);
 extern void test_crsf_serial_telemetry_schedules_baro_altitude_with_barometer(void);
 extern void test_crsf_msp_request_queues_response_immediately(void);
+extern void test_crsf_msp_accepts_broadcast_destination(void);
 extern void test_crsf_quic_session_serves_configurator_requests(void);
 extern void test_crsf_quic_session_paces_standard_telemetry(void);
 extern void test_crsf_quic_rt_serves_the_ground_station_while_armed(void);
@@ -350,6 +354,8 @@ int main(int argc, char **argv) {
   UNITY_BEGIN();
   RUN_TEST(test_rx_serial_protocol_selects_port_configuration);
   RUN_TEST(test_rx_serial_autodetect_selects_protocol_in_profile);
+  RUN_TEST(test_rx_serial_autodetect_blocks_power_up_arm_switch);
+  RUN_TEST(test_stick_wizard_preserves_idle_throttle_and_defers_save);
   RUN_TEST(test_rx_reset_bind_clears_data_and_requests_dsm_bind);
   RUN_TEST(test_rx_transport_leaves_conditioning_to_flight);
   RUN_TEST(test_vbat_integrates_current_over_elapsed_time);
@@ -486,6 +492,7 @@ int main(int argc, char **argv) {
   RUN_TEST(test_cbor_profile_metadata_reports_firmware);
   RUN_TEST(test_cbor_enum_wire_format);
   RUN_TEST(test_cbor_failed_enum_decode_preserves_value);
+  RUN_TEST(test_cbor_gpio_and_array_bounds);
 
   // LZSS tests
   RUN_TEST(test_lzss_roundtrip);
@@ -616,6 +623,7 @@ int main(int argc, char **argv) {
   RUN_TEST(test_crsf_serial_telemetry_rate_limits_gps_home);
   RUN_TEST(test_crsf_serial_telemetry_schedules_baro_altitude_with_barometer);
   RUN_TEST(test_crsf_msp_request_queues_response_immediately);
+  RUN_TEST(test_crsf_msp_accepts_broadcast_destination);
   RUN_TEST(test_crsf_quic_session_serves_configurator_requests);
   RUN_TEST(test_crsf_quic_session_paces_standard_telemetry);
   RUN_TEST(test_crsf_quic_rt_serves_the_ground_station_while_armed);

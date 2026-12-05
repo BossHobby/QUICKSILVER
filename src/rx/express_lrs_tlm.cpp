@@ -3,6 +3,7 @@
 #include <string.h>
 
 #include "core/project.h"
+#include "driver/interrupt.h"
 #include "util/util.h"
 
 #if defined(USE_RX_SPI_EXPRESS_LRS)
@@ -140,12 +141,14 @@ bool elrs_tlm_sender_active() {
 }
 
 void elrs_tlm_sender_set_data(uint8_t *data_to_transmit, const uint8_t length_to_transmit) {
-  sender.length = length_to_transmit;
-  sender.data = data_to_transmit;
-  sender.current_offset = 0;
-  sender.current_package = 1;
-  sender.wait_count = 0;
-  sender.state = (sender.state == SENDER_IDLE) ? SENDING : RESYNC_THEN_SEND;
+  ATOMIC_BLOCK(TIMER_PRIORITY) {
+    sender.length = length_to_transmit;
+    sender.data = data_to_transmit;
+    sender.current_offset = 0;
+    sender.current_package = 1;
+    sender.wait_count = 0;
+    sender.state = (sender.state == SENDER_IDLE) ? SENDING : RESYNC_THEN_SEND;
+  }
 }
 
 uint8_t elrs_tlm_sender_current_payload(uint8_t *outData, uint8_t maxLen) {
@@ -176,57 +179,59 @@ uint8_t elrs_tlm_sender_current_payload(uint8_t *outData, uint8_t maxLen) {
 }
 
 void elrs_tlm_sender_confirm_payload(bool telemetry_confirm_value) {
-  elrs_tlm_sender_state_t next_sender_state = sender.state;
+  ATOMIC_BLOCK(TIMER_PRIORITY) {
+    elrs_tlm_sender_state_t next_sender_state = sender.state;
 
-  switch (sender.state) {
-  case SENDING:
-    if (telemetry_confirm_value != sender.wait_until_telemetry_confirm) {
-      sender.wait_count++;
-      if (sender.wait_count > sender.max_wait_count) {
-        sender.wait_until_telemetry_confirm = !telemetry_confirm_value;
-        next_sender_state = RESYNC;
+    switch (sender.state) {
+    case SENDING:
+      if (telemetry_confirm_value != sender.wait_until_telemetry_confirm) {
+        sender.wait_count++;
+        if (sender.wait_count > sender.max_wait_count) {
+          sender.wait_until_telemetry_confirm = !telemetry_confirm_value;
+          next_sender_state = RESYNC;
+        }
+        break;
       }
+
+      sender.current_offset += sender.bytes_last_payload;
+      if (sender.current_offset >= sender.length) {
+        // A 0th packet is always requred so the reciver can
+        // differentiate a new send from a resend, if this is
+        // the first packet acked, send another, else IDLE
+        if (sender.current_package == 1)
+          next_sender_state = WAIT_UNTIL_NEXT_CONFIRM;
+        else
+          next_sender_state = SENDER_IDLE;
+      }
+
+      sender.current_package++;
+      sender.wait_until_telemetry_confirm = !sender.wait_until_telemetry_confirm;
+      sender.wait_count = 0;
+      break;
+
+    case RESYNC:
+    case RESYNC_THEN_SEND:
+    case WAIT_UNTIL_NEXT_CONFIRM:
+      if (telemetry_confirm_value == sender.wait_until_telemetry_confirm) {
+        next_sender_state = (sender.state == RESYNC_THEN_SEND) ? SENDING : SENDER_IDLE;
+        sender.wait_until_telemetry_confirm = !telemetry_confirm_value;
+      }
+      // switch to resync if tx does not confirm value fast enough
+      else if (sender.state == WAIT_UNTIL_NEXT_CONFIRM) {
+        sender.wait_count++;
+        if (sender.wait_count > sender.max_wait_count) {
+          sender.wait_until_telemetry_confirm = !telemetry_confirm_value;
+          next_sender_state = RESYNC;
+        }
+      }
+      break;
+
+    case SENDER_IDLE:
       break;
     }
 
-    sender.current_offset += sender.bytes_last_payload;
-    if (sender.current_offset >= sender.length) {
-      // A 0th packet is always requred so the reciver can
-      // differentiate a new send from a resend, if this is
-      // the first packet acked, send another, else IDLE
-      if (sender.current_package == 1)
-        next_sender_state = WAIT_UNTIL_NEXT_CONFIRM;
-      else
-        next_sender_state = SENDER_IDLE;
-    }
-
-    sender.current_package++;
-    sender.wait_until_telemetry_confirm = !sender.wait_until_telemetry_confirm;
-    sender.wait_count = 0;
-    break;
-
-  case RESYNC:
-  case RESYNC_THEN_SEND:
-  case WAIT_UNTIL_NEXT_CONFIRM:
-    if (telemetry_confirm_value == sender.wait_until_telemetry_confirm) {
-      next_sender_state = (sender.state == RESYNC_THEN_SEND) ? SENDING : SENDER_IDLE;
-      sender.wait_until_telemetry_confirm = !telemetry_confirm_value;
-    }
-    // switch to resync if tx does not confirm value fast enough
-    else if (sender.state == WAIT_UNTIL_NEXT_CONFIRM) {
-      sender.wait_count++;
-      if (sender.wait_count > sender.max_wait_count) {
-        sender.wait_until_telemetry_confirm = !telemetry_confirm_value;
-        next_sender_state = RESYNC;
-      }
-    }
-    break;
-
-  case SENDER_IDLE:
-    break;
+    sender.state = next_sender_state;
   }
-
-  sender.state = next_sender_state;
 }
 
 /*

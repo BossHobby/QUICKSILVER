@@ -139,6 +139,9 @@ void spi_reconfigure(spi_bus_device_t *bus) {
   const spi_port_def_t *port = &spi_port_defs[bus->port];
   const target_spi_port_t *dev = &target.spi_ports[bus->port];
 
+  if (config->hz != bus->hz || config->mode != bus->mode) {
+    spi_enable(port->channel, FALSE);
+  }
   if (config->hz != bus->hz) {
     config->hz = bus->hz;
     spi_set_divider(port->channel, (spi_mclk_freq_div_type)spi_find_divder(bus->hz));
@@ -164,6 +167,7 @@ void spi_reconfigure(spi_bus_device_t *bus) {
       port->channel->ctrl1_bit.clkpha = SPI_CLOCK_PHASE_2EDGE;
       port->channel->ctrl1_bit.clkpol = SPI_CLOCK_POLARITY_HIGH;
     }
+    spi_enable(port->channel, TRUE);
   }
 }
 

@@ -79,18 +79,18 @@ void lsm6dso_read_gyro_data(gyro_data_t *data) {
   };
   gyro_spi_read(segs);
 
-  // Temperature: 16-bit signed, 256 LSB/°C, offset 0°C
-  data->temp = (float)((int16_t)((gyro_buf[0] << 8) | gyro_buf[1])) / 256.0f;
+  // Temperature: 16-bit signed little-endian, 256 LSB/°C, offset 25°C
+  data->temp = (float)((int16_t)(((uint16_t)gyro_buf[1] << 8) | gyro_buf[0])) / 256.0f + 25.0f;
 
-  // Accel
-  data->accel.pitch = -(int16_t)((gyro_buf[2] << 8) | gyro_buf[3]);
-  data->accel.roll = -(int16_t)((gyro_buf[4] << 8) | gyro_buf[5]);
-  data->accel.yaw = (int16_t)((gyro_buf[6] << 8) | gyro_buf[7]);
+  // Gyro (0x22..0x27, little-endian)
+  data->gyro.pitch = (int16_t)(((uint16_t)gyro_buf[3] << 8) | gyro_buf[2]);
+  data->gyro.roll = (int16_t)(((uint16_t)gyro_buf[5] << 8) | gyro_buf[4]);
+  data->gyro.yaw = (int16_t)(((uint16_t)gyro_buf[7] << 8) | gyro_buf[6]);
 
-  // Gyro
-  data->gyro.pitch = (int16_t)((gyro_buf[8] << 8) | gyro_buf[9]);
-  data->gyro.roll = (int16_t)((gyro_buf[10] << 8) | gyro_buf[11]);
-  data->gyro.yaw = (int16_t)((gyro_buf[12] << 8) | gyro_buf[13]);
+  // Accel (0x28..0x2D, little-endian)
+  data->accel.pitch = -(int16_t)(((uint16_t)gyro_buf[9] << 8) | gyro_buf[8]);
+  data->accel.roll = -(int16_t)(((uint16_t)gyro_buf[11] << 8) | gyro_buf[10]);
+  data->accel.yaw = (int16_t)(((uint16_t)gyro_buf[13] << 8) | gyro_buf[12]);
 }
 
 #endif

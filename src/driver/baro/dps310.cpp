@@ -87,12 +87,15 @@ static baro_types_t dps310_init() {
   i2c_write_reg(&baro_bus, DPS310_REG_RESET, DPS310_RESET_BIT_SOFT_RST);
   time_delay_ms(40);
 
-  while (true) {
-    const uint8_t status = i2c_read_reg(&baro_bus, DPS310_REG_MEAS_CFG);
-    if ((status & DPS310_MEAS_CFG_COEF_RDY) && (status & DPS310_MEAS_CFG_SENSOR_RDY)) {
-      break;
-    }
+  static constexpr uint8_t READY_MASK = DPS310_MEAS_CFG_COEF_RDY | DPS310_MEAS_CFG_SENSOR_RDY;
+  const uint32_t start_ms = time_millis();
+  uint8_t status = i2c_read_reg(&baro_bus, DPS310_REG_MEAS_CFG);
+  while ((status & READY_MASK) != READY_MASK && (time_millis() - start_ms) < 100) {
     time_delay_ms(1);
+    status = i2c_read_reg(&baro_bus, DPS310_REG_MEAS_CFG);
+  }
+  if ((status & READY_MASK) != READY_MASK) {
+    return BARO_TYPE_INVALID;
   }
 
   const uint32_t coeff_length = chip_id == SPL07_003_CHIP_ID ? 21 : 18;

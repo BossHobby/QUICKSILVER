@@ -185,3 +185,85 @@ void test_cbor_failed_enum_decode_preserves_value(void) {
   TEST_ASSERT_EQUAL(CBOR_ERR_OVERFLOW, cbor_decode_member(&codec, &channel, cbor_decode_uint8_t));
   TEST_ASSERT_EQUAL(RX_CHANNEL_2, channel);
 }
+
+struct cbor_tstr_array_test_t {
+  char labels[2][4];
+  uint8_t marker;
+};
+
+CBOR_START_STRUCT_DECODER(cbor_tstr_array_test_t)
+CBOR_DECODE_TSTR_ARRAY_MEMBER(labels, 2, 4)
+CBOR_DECODE_MEMBER(marker, uint8_t)
+CBOR_END_STRUCT_DECODER()
+
+void test_cbor_gpio_and_array_bounds(void) {
+  uint8_t buf[128] = {};
+  cbor_value_t codec;
+
+  const char *invalid_pins[] = {"P00", "PZ0", "PA99", "PAX", "A10"};
+  for (const char *s : invalid_pins) {
+    cbor_encoder_init(&codec, buf, sizeof(buf));
+    TEST_ASSERT_TRUE(cbor_encode_str(&codec, s) >= CBOR_OK);
+    const uint32_t len = cbor_encoder_len(&codec);
+    gpio_pins_t pin = PIN_A1;
+    cbor_decoder_init(&codec, buf, len);
+    TEST_ASSERT_EQUAL(CBOR_ERR_INVALID_TYPE, cbor_decode_gpio_pins_t(&codec, &pin));
+    TEST_ASSERT_EQUAL(PIN_A1, pin);
+  }
+
+  cbor_encoder_init(&codec, buf, sizeof(buf));
+  TEST_ASSERT_TRUE(cbor_encode_str(&codec, "PA9") >= CBOR_OK);
+  gpio_pins_t valid_pin = PIN_NONE;
+  cbor_decoder_init(&codec, buf, cbor_encoder_len(&codec));
+  TEST_ASSERT_TRUE(cbor_decode_gpio_pins_t(&codec, &valid_pin) >= CBOR_OK);
+  TEST_ASSERT_EQUAL(PIN_A9, valid_pin);
+
+  // Oversized TSTR_ARRAY_MEMBER skips excess elements and still decodes following fields.
+  cbor_encoder_init(&codec, buf, sizeof(buf));
+  TEST_ASSERT_TRUE(cbor_encode_map_indefinite(&codec) >= CBOR_OK);
+  TEST_ASSERT_TRUE(cbor_encode_str(&codec, "labels") >= CBOR_OK);
+  TEST_ASSERT_TRUE(cbor_encode_array(&codec, 4) >= CBOR_OK);
+  TEST_ASSERT_TRUE(cbor_encode_str(&codec, "ONE") >= CBOR_OK);
+  TEST_ASSERT_TRUE(cbor_encode_str(&codec, "TWO") >= CBOR_OK);
+  TEST_ASSERT_TRUE(cbor_encode_str(&codec, "SKIP1") >= CBOR_OK);
+  TEST_ASSERT_TRUE(cbor_encode_str(&codec, "SKIP2") >= CBOR_OK);
+  const uint8_t marker_in = 0x42;
+  TEST_ASSERT_TRUE(cbor_encode_str(&codec, "marker") >= CBOR_OK);
+  TEST_ASSERT_TRUE(cbor_encode_uint8_t(&codec, &marker_in) >= CBOR_OK);
+  TEST_ASSERT_TRUE(cbor_encode_end_indefinite(&codec) >= CBOR_OK);
+
+  cbor_tstr_array_test_t parsed = {};
+  cbor_decoder_init(&codec, buf, cbor_encoder_len(&codec));
+  TEST_ASSERT_TRUE(cbor_decode_cbor_tstr_array_test_t(&codec, &parsed) >= CBOR_OK);
+  TEST_ASSERT_EQUAL_MEMORY("ONE", parsed.labels[0], 3);
+  TEST_ASSERT_EQUAL_MEMORY("TWO", parsed.labels[1], 3);
+  TEST_ASSERT_EQUAL_HEX8(0x42, parsed.marker);
+
+  // Short float array leaves trailing destination slots untouched instead of failing EOF.
+  const float f_in[2] = {1.25f, -2.5f};
+  cbor_encoder_init(&codec, buf, sizeof(buf));
+  TEST_ASSERT_TRUE(cbor_encode_float_array(&codec, f_in, 2) >= CBOR_OK);
+  float f_out[4] = {0.0f, 0.0f, 9.0f, 10.0f};
+  cbor_decoder_init(&codec, buf, cbor_encoder_len(&codec));
+  TEST_ASSERT_TRUE(cbor_decode_float_array(&codec, f_out, 4) >= CBOR_OK);
+  TEST_ASSERT_EQUAL_FLOAT(1.25f, f_out[0]);
+  TEST_ASSERT_EQUAL_FLOAT(-2.5f, f_out[1]);
+  TEST_ASSERT_EQUAL_FLOAT(9.0f, f_out[2]);
+  TEST_ASSERT_EQUAL_FLOAT(10.0f, f_out[3]);
+
+  // An indefinite-length array ends at its break, decoded or skipped.
+  cbor_encoder_init(&codec, buf, sizeof(buf));
+  TEST_ASSERT_TRUE(cbor_encode_array_indefinite(&codec) >= CBOR_OK);
+  const float streamed[3] = {3.5f, 4.5f, 5.5f};
+  for (const float &value : streamed)
+    TEST_ASSERT_TRUE(cbor_encode_float(&codec, &value) >= CBOR_OK);
+  TEST_ASSERT_TRUE(cbor_encode_end_indefinite(&codec) >= CBOR_OK);
+  TEST_ASSERT_TRUE(cbor_encode_uint8_t(&codec, &marker_in) >= CBOR_OK);
+  cbor_decoder_init(&codec, buf, cbor_encoder_len(&codec));
+  TEST_ASSERT_TRUE(cbor_decode_float_array(&codec, f_out, 2) >= CBOR_OK);
+  TEST_ASSERT_EQUAL_FLOAT(3.5f, f_out[0]);
+  TEST_ASSERT_EQUAL_FLOAT(4.5f, f_out[1]);
+  uint8_t marker_out = 0;
+  TEST_ASSERT_TRUE(cbor_decode_uint8_t(&codec, &marker_out) >= CBOR_OK);
+  TEST_ASSERT_EQUAL_HEX8(0x42, marker_out);
+}

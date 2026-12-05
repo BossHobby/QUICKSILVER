@@ -80,8 +80,8 @@ void flash_save(const target_t *saved_target) {
   }
 
   fmc_lock();
-  free(buffer);
   __enable_irq();
+  free(buffer);
 }
 
 static bool target_defaults_port_defined(serial_ports_t port) {

@@ -291,7 +291,9 @@ static void failsafe_update_rth_ownership(uint32_t now_us) {
                           state.wing_nav_state == WING_NAV_RTH_HEADING;
   const bool require_sticks = state.wing_nav_state != WING_NAV_DESCEND;
 #else
-  const bool active = state.nav_state >= NAV_STATE_CLIMB;
+  // Position hold is handled like manual flight: stage 1 engages the failsafe
+  // hold, from which RTH starts with a home and the hold keeps altitude without.
+  const bool active = state.nav_state >= NAV_STATE_CLIMB && state.nav_state != NAV_STATE_POSHOLD;
   const bool manual_rth = state.nav_target == NAV_TARGET_HOME && state.nav_state != NAV_STATE_POSHOLD;
   const bool require_sticks = true;
 #endif
@@ -340,7 +342,7 @@ static void failsafe_apply_stage1_fallback(uint32_t now_us) {
 static bool control_throttle_safe_for_arming(void) {
 #ifdef VEHICLE_ROVER
   const float neutral = 0.5f;
-  const float deadband = profile.rover.center_deadband;
+  const float deadband = constrain(profile.rover.center_deadband, 0.0f, 0.45f);
   if (profile.rover.reversible) {
     return fabsf(state.rx_filtered.throttle - neutral) <= deadband;
   }
@@ -533,10 +535,11 @@ void control_update_arming() {
   // A CRSF ground session does not hold off arming: arming ends it, and the
   // ground station keeps the QUIC_RT link. Flight holds profile_mutex
   // through this decision, so no configurator command is half applied.
-  const bool configurator_active = flags.usb_active;
+  const bool configurator_active = flags.usb_active || state.stick_calibration_wizard >= STICK_WIZARD_START;
   if (configurator_active) {
-    // USB configurator access excludes normal arming; motor testing has its
-    // own output override and does not bypass this arming gate.
+    // USB configurator access and active stick calibration exclude normal
+    // arming; motor testing has its own output override and does not bypass
+    // this arming gate.
     flags.arming_disabled_flags |= ARMING_DISABLED_CONFIGURATOR;
   }
 

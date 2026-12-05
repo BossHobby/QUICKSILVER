@@ -242,18 +242,27 @@ cbor_result_t cbor_decode_gpio_pins_t(cbor_value_t *dec, gpio_pins_t *t) {
     return res;
   }
 
-  if (buf[0] != 'P') {
+  if (buf[0] != 'P' || buf[1] < 'A' || (uint32_t)(buf[1] - 'A') >= GPIO_PORT_MAX) {
     return CBOR_ERR_INVALID_TYPE;
   }
 
-  uint32_t val = (buf[1] - 'A') * GPIO_PIN_MAX;
+  uint32_t pin = 0;
   if (size == 4) {
-    val += (buf[2] - '0') * 10;
-    val += buf[3] - '0';
+    if (!isdigit(buf[2]) || !isdigit(buf[3])) {
+      return CBOR_ERR_INVALID_TYPE;
+    }
+    pin = (uint32_t)(buf[2] - '0') * 10 + (uint32_t)(buf[3] - '0');
   } else {
-    val += buf[2] - '0';
+    if (!isdigit(buf[2])) {
+      return CBOR_ERR_INVALID_TYPE;
+    }
+    pin = (uint32_t)(buf[2] - '0');
+  }
+  if (pin >= GPIO_PIN_MAX) {
+    return CBOR_ERR_INVALID_TYPE;
   }
 
+  const uint32_t val = (uint32_t)(buf[1] - 'A') * GPIO_PIN_MAX + pin;
   *t = gpio_pin_lookup.t[val];
 
   return res;
@@ -510,7 +519,7 @@ bool target_has_rx_protocol(rx_protocol_t proto) {
 }
 
 bool target_serial_port_valid(const target_serial_port_t *port) {
-  return port->index != 0 && (port->rx != PIN_NONE || port->tx != PIN_NONE);
+  return port != NULL && port->index != 0 && (port->rx != PIN_NONE || port->tx != PIN_NONE);
 }
 
 bool target_spi_device_valid(const target_spi_device_t *dev) {

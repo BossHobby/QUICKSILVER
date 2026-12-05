@@ -104,6 +104,9 @@ bool serial_write_bytes(serial_port_t *serial, const uint8_t *data, const uint32
 
   const serial_ports_t port = serial->config.port;
   const bool is_soft = serial_is_soft(port);
+  if (!is_soft && port >= SERIAL_PORT_MAX) {
+    return false;
+  }
 
   uint32_t written = 0;
   while (written < size) {
