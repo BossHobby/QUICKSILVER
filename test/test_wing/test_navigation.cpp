@@ -692,10 +692,14 @@ static void test_rth_climbs_by_return_altitude() {
   fly(0);
   scripted_altitude = 20.0f;
   scripted_climb = 0.0f;
+  TEST_ASSERT_FALSE(flags.nav_target_altitude_valid);
   state.aux_active |= 1U << AUX_RETURN_TO_HOME;
   step(2000);
   TEST_ASSERT_TRUE(wing_nav_command.pitch < -5.0f * DEGTORAD);
   TEST_ASSERT_TRUE(wing_nav_command.throttle > profile.navigation.cruise_throttle);
+  // The return altitude is published for the OSD.
+  TEST_ASSERT_TRUE(flags.nav_target_altitude_valid);
+  TEST_ASSERT_FLOAT_WITHIN(0.01f, 20.0f + profile.navigation.rth_altitude, state.nav_target_altitude);
 }
 
 static void test_rth_retains_altitude_target_across_baro_outages() {
@@ -710,8 +714,11 @@ static void test_rth_retains_altitude_target_across_baro_outages() {
 
   scripted_altitude = NAN;
   step(1000);
+  // Without a barometer there is no altitude to show it against.
+  TEST_ASSERT_FALSE(flags.nav_target_altitude_valid);
   scripted_altitude = 20.0f + profile.navigation.rth_altitude;
   step(2000);
+  TEST_ASSERT_TRUE(flags.nav_target_altitude_valid);
   TEST_ASSERT_FLOAT_WITHIN(1.0f * DEGTORAD, 0.0f, wing_nav_command.pitch);
 
   // Staleness follows the same path, including after manual RTH becomes failsafe.

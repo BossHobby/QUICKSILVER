@@ -1107,6 +1107,8 @@ static void nav_update_poshold(float dt, uint32_t now_ms) {
   state.nav_yaw_rate = 0.0f;
   state.rx_override.yaw = sticks ? state.rx.yaw : 0.0f;
   nav_update_altitude_control(guide.target_altitude, dt);
+  state.nav_target_altitude = guide.target_altitude;
+  flags.nav_target_altitude_valid = flags.altitude_valid;
 }
 
 // Run the active phase. Returns false once it gave up.
@@ -1296,6 +1298,8 @@ static void nav_update_control(float dt) {
     // Level and hold a latched altitude while the sensor may return. Without
     // a barometer the controller holds zero vertical speed instead.
     nav_update_altitude_control(guide.pause.altitude, dt);
+    state.nav_target_altitude = guide.pause.altitude;
+    flags.nav_target_altitude_valid = flags.altitude_valid;
     return;
   }
   if (guide.pause.active) {
@@ -1332,6 +1336,10 @@ static void nav_update_control(float dt) {
       nav_begin_heading_acquisition(now_ms);
     }
   }
+
+  // A landing descends to the ground, whatever its waypoint stores.
+  state.nav_target_altitude = guide.target_altitude;
+  flags.nav_target_altitude_valid = state.nav_state != NAV_STATE_LAND;
 
   switch (state.nav_state) {
   case NAV_STATE_TAKEOFF_READY:
@@ -1670,6 +1678,8 @@ static void nav_update_failsafe_hold(float dt) {
     nav_altitude_start(state.throttle);
   }
   nav_update_altitude_control(nav.hold.altitude, dt);
+  state.nav_target_altitude = nav.hold.altitude;
+  flags.nav_target_altitude_valid = flags.altitude_valid;
 }
 
 // Ground effect is expected from arming until clear of the launch ground or
@@ -1698,6 +1708,8 @@ static void nav_update_ground_effect(float dt) {
 
 void nav_update_multi(float dt) {
   nav_update_trims(dt);
+  // Set again by whichever of guidance and the failsafe hold flies an altitude.
+  flags.nav_target_altitude_valid = false;
   if (profile.serial.gps != SERIAL_PORT_INVALID) {
     nav_update_guidance(dt);
   } else {

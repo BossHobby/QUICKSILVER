@@ -710,6 +710,13 @@ static float nav_roll(wing_nav_state_t next) {
   }
 }
 
+// The altitude a pass holds or flies to, once it has latched one the
+// barometer can be held to.
+static void publish_target_altitude(float end) {
+  state.nav_target_altitude = end;
+  flags.nav_target_altitude_valid = altitude.target_valid && flags.altitude_valid;
+}
+
 // Climb angle in radians, positive nose-up.
 static float nav_climb_angle(nav_request_t request, wing_nav_state_t next, float dt, float *throttle_climb) {
   if (next == WING_NAV_DESCEND) {
@@ -718,8 +725,11 @@ static float nav_climb_angle(nav_request_t request, wing_nav_state_t next, float
     *throttle_climb = -DESCEND_GLIDE_ANGLE;
     return -DESCEND_GLIDE_ANGLE;
   }
-  if (request == NAV_REQUEST_CRUISE)
-    return cruise_climb_angle(dt, throttle_climb);
+  if (request == NAV_REQUEST_CRUISE) {
+    const float angle = cruise_climb_angle(dt, throttle_climb);
+    publish_target_altitude(altitude.target);
+    return angle;
+  }
   if (request == NAV_REQUEST_MISSION) {
     // Circling a waypoint holds its altitude; a leg changes it evenly, from
     // where the barometer first gives this request an altitude, along the
@@ -731,12 +741,18 @@ static float nav_climb_angle(nav_request_t request, wing_nav_state_t next, float
     const float target_altitude = next == WING_NAV_MISSION
                                       ? nav_route_altitude(target.altitude, &leg_rate)
                                       : target.altitude;
-    if (altitude.target_valid && !(altitude.hold_exact && route == ROUTE_GUIDED_ARRIVED))
+    const bool hold_exact = altitude.hold_exact && route == ROUTE_GUIDED_ARRIVED;
+    if (altitude.target_valid && !hold_exact)
       altitude.target = target_altitude;
-    return altitude_climb_angle(request, target_altitude, leg_rate, dt, throttle_climb);
+    const float angle = altitude_climb_angle(request, target_altitude, leg_rate, dt, throttle_climb);
+    // A leg's end is the waypoint, not the profile flown along it.
+    publish_target_altitude(hold_exact ? altitude.target : target.altitude);
+    return angle;
   }
   // Loiter holds the altitude it starts at; a return climbs by rth_altitude first.
-  return altitude_climb_angle(request, state.altitude + (nav_returning(request) ? MAX(profile.navigation.rth_altitude, 0.0f) : 0.0f), 0.0f, dt, throttle_climb);
+  const float angle = altitude_climb_angle(request, state.altitude + (nav_returning(request) ? MAX(profile.navigation.rth_altitude, 0.0f) : 0.0f), 0.0f, dt, throttle_climb);
+  publish_target_altitude(altitude.target);
+  return angle;
 }
 
 // The pilot grants ground station commands with the mission switch, which
@@ -856,6 +872,8 @@ void nav_update_wing(float dt) {
     altitude.hold_exact = false;
   }
   nav.request = request;
+  // Set again by the climb angle of an active pass.
+  flags.nav_target_altitude_valid = false;
   if (flags.arm_state && flags.gps_valid) {
     nav.gps_seen = true;
     nav.gps_valid_ms = now_ms;
