@@ -6,14 +6,27 @@
 
 // Include mock helpers
 #include "mock_helpers.h"
+#include "mock_outputs.h"
 
 // Include the PID module
 #include "control/control.h"
 #include "control/angle_pid.h"
+#ifdef VEHICLE_MULTI
+#include "control/multi/motor.h"
+#include "control/multi/turtle_mode.h"
+#endif
 #include "control/pid.h"
 #include "core/profile.h"
+#include "core/target.h"
+#include "driver/motor.h"
 #include "driver/time.h"
 #include "util/util.h"
+
+#ifdef VEHICLE_MULTI
+extern void control_test_flight_mode(void);
+extern float control_test_throttle_input(void);
+extern float simulator_motor_values[MOTOR_PIN_MAX];
+#endif
 
 // Test fixtures
 static void pid_setUp(void) {
@@ -124,6 +137,213 @@ void test_horizon_error_matches_setpoint(void) {
     TEST_ASSERT_GREATER_THAN_FLOAT(0.01f, fabsf(state.angle_error.roll));
     TEST_ASSERT_FLOAT_WITHIN(1e-6f, state.setpoint.roll - state.gyro.roll, state.error.roll);
     TEST_ASSERT_FLOAT_WITHIN(1e-6f, state.setpoint.pitch - state.gyro.pitch, state.error.pitch);
+    TEST_ASSERT_FLOAT_WITHIN(1e-6f, state.setpoint.yaw - state.gyro.yaw, state.error.yaw);
+  }
+}
+
+void test_multi_horizon_and_racemode_yaw_and_angle_reset(void) {
+  const uint32_t modes[] = {
+      (1U << AUX_LEVELMODE) | (1U << AUX_RACEMODE),
+      (1U << AUX_LEVELMODE) | (1U << AUX_HORIZON),
+      (1U << AUX_LEVELMODE) | (1U << AUX_RACEMODE) | (1U << AUX_HORIZON),
+  };
+  for (uint32_t mode : modes) {
+    for (int inverted = 0; inverted < 2; inverted++) {
+      pid_setUp();
+      profile.rate.rates[0].mode = RATE_MODE_SILVERWARE;
+      profile.rate.level_max_angle = 65.0f;
+      profile.rate.rates[0].rate[SILVERWARE_MAX_RATE] = {{360.0f, 360.0f, 360.0f}};
+      profile.pid.small_angle.kp = profile.pid.big_angle.kp = 10.0f;
+      state.aux_active = mode;
+      state.rx_filtered = {{0.2f, 0.1f, 0.5f, 0.4f}};
+      state.gyro = {{0.1f, -0.2f, 0.3f}};
+      state.GEstG = inverted ? (vec3_t){{0.0f, 0.0f, -1.0f}} : (vec3_t){{0.3f, 0.2f, 0.9327f}};
+      state.attitude = inverted ? (vec3_t){{M_PI_F, 0.0f, 0.0f}} : (vec3_t){{0.3f, 0.2f, 0.0f}};
+
+      control_test_flight_mode();
+      for (int axis = 0; axis < 3; axis++) {
+        TEST_ASSERT_FLOAT_WITHIN(1e-5f, state.setpoint.axis[axis] - state.gyro.axis[axis], state.error.axis[axis]);
+      }
+      // Inverted must stay body-frame positive yaw instead of reversing sign.
+      if (inverted) {
+        TEST_ASSERT_GREATER_THAN_FLOAT(1.0f, state.setpoint.yaw);
+      }
+    }
+  }
+
+  // Switching through Acro resets stale angle_pid derivative history.
+  pid_setUp();
+  profile.rate.level_max_angle = 65.0f;
+  profile.pid.small_angle.kp = profile.pid.big_angle.kp = 0.0f;
+  profile.pid.small_angle.kd = profile.pid.big_angle.kd = 1.0f;
+  state.GEstG = {{0.5f, 0.0f, 0.866f}};
+  state.aux_active = 1U << AUX_LEVELMODE;
+  control_test_flight_mode();
+
+  state.aux_active = 0; // Acro resets angle_pid lasterror.
+  control_test_flight_mode();
+
+  state.GEstG = {{0.0f, 0.0f, 1.0f}};
+  state.aux_active = 1U << AUX_LEVELMODE;
+  control_test_flight_mode();
+  TEST_ASSERT_FLOAT_WITHIN(1e-5f, 0.0f, state.setpoint.roll);
+}
+
+void test_multi_pilot_throttle_without_idle_up_and_override(void) {
+  pid_setUp();
+  flags.arm_state = 1;
+  profile.rate.throttle_mid = 0.5f;
+  profile.rate.throttle_expo = 0.6f;
+  state.aux_active = 0; // AUX_IDLE_UP off
+
+  state.rx_filtered.throttle = 0.049f;
+  TEST_ASSERT_EQUAL_FLOAT(0.0f, control_test_throttle_input());
+
+  // Continuity across the 5% deadband even with strong throttle expo.
+  state.rx_filtered.throttle = 0.0501f;
+  const float just_above = control_test_throttle_input();
+  TEST_ASSERT_TRUE(just_above >= 0.0f && just_above < 0.01f);
+
+  // Full stick must map to 1.0, not > 1.0.
+  state.rx_filtered.throttle = 1.0f;
+  TEST_ASSERT_FLOAT_WITHIN(1e-6f, 1.0f, control_test_throttle_input());
+
+  // Control override (e.g. turtle mode) must bypass the !AUX_IDLE_UP deadband.
+  flags.controls_override = 1;
+  state.rx_filtered.throttle = 0.04f;
+  TEST_ASSERT_FLOAT_WITHIN(1e-6f, 0.04f, control_test_throttle_input());
+}
+
+void test_multi_brushless_mixer_pre_air_negative_and_hex(void) {
+  pid_setUp();
+  profile.motor.motor_limit = 100.0f;
+  // Configure a 6-motor DShot hexacopter.
+  for (uint32_t i = 0; i < 6; i++) {
+    profile.outputs[i] = {.target_output = (uint8_t)i, .protocol = OUTPUT_PROTOCOL_DSHOT, .min = 0, .max = 1000};
+    target.outputs[i] = {.pin = (gpio_pins_t)(PIN_A0 + i), .caps = OUTPUT_CAP_DSHOT};
+    profile.mixer[i] = {.output_index = (uint8_t)i, .source = OUTPUT_SOURCE_ROLL, .weight = (int8_t)(i < 3 ? 100 : -100)};
+  }
+  profile_output_update();
+
+  // Before in_air latches, throttle must still be applied to every active motor.
+  flags.arm_state = 1;
+  flags.on_ground = 0;
+  flags.in_air = 0;
+  state.throttle = 0.08f;
+  state.pidoutput = {};
+  motor_mixer_calc();
+  for (uint32_t i = 0; i < 6; i++) {
+    TEST_ASSERT_FLOAT_WITHIN(1e-5f, 0.08f, state.output[i]);
+  }
+
+  // In air with all mixed outputs negative (asymmetric custom mix), max must not stick at FLT_MIN.
+  for (uint32_t i = 0; i < 6; i++) {
+    profile.mixer[i] = {.output_index = (uint8_t)i, .source = OUTPUT_SOURCE_ROLL, .weight = -100};
+  }
+  flags.in_air = 1;
+  state.throttle = 0.5f;
+  state.pidoutput = {{0.2f, 0.0f, 0.0f}};
+  motor_mixer_calc();
+  // All motors have raw mix -0.2 -> range = 0, scale = 1, scaled_throttle = 0.5 -> output = 0.3.
+  for (uint32_t i = 0; i < 6; i++) {
+    TEST_ASSERT_FLOAT_WITHIN(1e-5f, 0.3f, state.output[i]);
+  }
+}
+
+void test_multi_usb_motortest_stays_disarmed_on_ground(void) {
+  pid_setUp();
+  profile.motor.motor_limit = 100.0f;
+  for (uint32_t i = 0; i < 6; i++) {
+    profile.outputs[i] = {.target_output = (uint8_t)i, .protocol = OUTPUT_PROTOCOL_DSHOT, .min = 0, .max = 1000};
+    target.outputs[i] = {.pin = (gpio_pins_t)(PIN_A0 + i), .caps = OUTPUT_CAP_DSHOT};
+    motor_test.value[i] = MOTOR_OFF;
+  }
+  // A servo beside the motors, its slot left off by the test.
+  profile.outputs[6] = {.target_output = 6, .protocol = OUTPUT_PROTOCOL_PWM, .trim = 100, .min = -1000, .max = 1000};
+  target.outputs[6] = {.pin = (gpio_pins_t)(PIN_A0 + 6), .caps = OUTPUT_CAP_PWM};
+  motor_test.value[6] = MOTOR_OFF;
+  profile_output_update();
+
+  flags.usb_active = 1;
+  flags.on_ground = 1;
+  motor_test.active = 1;
+  motor_test.value[0] = 0.25f;
+  motor_test.value[5] = 0.40f;
+  control();
+
+  TEST_ASSERT_EQUAL_UINT8(0, flags.arm_state);
+  TEST_ASSERT_EQUAL_UINT8(1, flags.on_ground);
+  TEST_ASSERT_EQUAL_UINT8(0, flags.in_air);
+  TEST_ASSERT_EQUAL_UINT8(1, flags.motortest_override);
+  TEST_ASSERT_FLOAT_WITHIN(1e-5f, 0.25f, simulator_motor_values[0]);
+  TEST_ASSERT_FLOAT_WITHIN(1e-5f, 0.40f, simulator_motor_values[5]);
+  TEST_ASSERT_EQUAL_FLOAT(MOTOR_OFF, simulator_motor_values[1]);
+  // The servo rests at its trimmed center, not at the end of its travel.
+  TEST_ASSERT_FLOAT_WITHIN(1e-5f, 0.1f, pwm_values[6]);
+
+  motor_test.active = 0;
+  flags.usb_active = 0;
+  control();
+}
+
+void test_multi_turtle_mode_arming_failsafe_and_in_air(void) {
+  pid_setUp();
+  profile.motor.motor_limit = 100.0f;
+  profile.motor.turtle_throttle_percent = 25.0f;
+  profile.receiver.aux[AUX_PREARM].channel = RX_CHANNEL_ON;
+  for (uint32_t i = 0; i < 4; i++) {
+    profile.outputs[i] = {.target_output = (uint8_t)i, .protocol = OUTPUT_PROTOCOL_DSHOT, .min = 0, .max = 1000};
+    target.outputs[i] = {.pin = (gpio_pins_t)(PIN_A0 + i), .caps = OUTPUT_CAP_DSHOT};
+  }
+  profile_output_update();
+
+  // Clear arming latch with RX ready and arm switch low.
+  flags.rx_ready = 1;
+  flags.on_ground = 1;
+  flags.failsafe_signal_lost = 0;
+  state.GEstG = {{0.0f, 0.0f, -1.0f}};
+  state.aux_active = (1U << AUX_PREARM) | (1U << AUX_TURTLE);
+  for (int i = 0; i < 3; i++) {
+    control();
+  }
+  TEST_ASSERT_EQUAL_UINT8(1, flags.turtle_ready);
+
+  // Arm upside down: turtle must take override on the very same pass (no forward mixer pass).
+  state.aux_active |= (1U << AUX_ARMING) | (1U << AUX_IDLE_UP);
+  control();
+  TEST_ASSERT_EQUAL_UINT8(1, flags.arm_state);
+  TEST_ASSERT_EQUAL_UINT8(1, flags.turtle);
+  TEST_ASSERT_EQUAL_UINT8(1, flags.motortest_override);
+  TEST_ASSERT_EQUAL_UINT8(1, flags.controls_override);
+
+  // Deflect stick to rotate: 25% turtle throttle must NOT latch in_air.
+  state.rx.roll = 1.0f;
+  control();
+  control();
+  TEST_ASSERT_FLOAT_WITHIN(1e-5f, 0.25f, state.throttle);
+  TEST_ASSERT_EQUAL_UINT8(0, flags.in_air);
+  TEST_ASSERT_FLOAT_WITHIN(1e-5f, 0.25f, simulator_motor_values[MOTOR_FR]);
+  TEST_ASSERT_EQUAL_FLOAT(MOTOR_OFF, simulator_motor_values[MOTOR_FL]);
+
+  // Signal loss must exit turtle mode and stop motors rather than spinning all 4.
+  flags.failsafe_signal_lost = 1;
+  control();
+  TEST_ASSERT_EQUAL_UINT8(0, flags.motortest_override);
+  TEST_ASSERT_EQUAL_UINT8(0, flags.controls_override);
+  TEST_ASSERT_EQUAL_UINT8(0, flags.turtle_ready);
+  for (uint32_t i = 0; i < 4; i++) {
+    TEST_ASSERT_EQUAL_FLOAT(MOTOR_OFF, simulator_motor_values[i]);
+  }
+
+  // Link back, still inverted with the turtle switch on: the ended sequence
+  // disarms instead of handing the inverted quad to the mixer.
+  flags.failsafe_signal_lost = 0;
+  state.rx_filtered.throttle = 0.5f;
+  control();
+  control();
+  TEST_ASSERT_EQUAL_UINT8(0, flags.arm_state);
+  for (uint32_t i = 0; i < 4; i++) {
+    TEST_ASSERT_EQUAL_FLOAT(MOTOR_OFF, simulator_motor_values[i]);
   }
 }
 #endif
@@ -333,7 +553,51 @@ void test_pid_feedforward_ignores_overrides(void) {
 
   TEST_ASSERT_FLOAT_WITHIN(1e-4f, 0.02f, feedforward_ramp_output(10.0f));
 }
+
+void test_pid_level_tilt_on_ground_does_not_wind_up_iterm(void) {
+  pid_setUp();
+  flags.arm_state = 1;
+  flags.in_air = 0;
+  profile.pid.pid_rates[0].kp = {};
+  profile.pid.pid_rates[0].kd = {};
+  profile.pid.pid_rates[0].ki = {{100.0f, 100.0f, 100.0f}};
+  pid_init();
+
+  // Resting tilt produces nonzero angle setpoint with centered sticks.
+  state.rx_filtered = {};
+  state.setpoint = {{1.5f, -1.0f, 0.0f}};
+  state.error = state.setpoint;
+  for (int i = 0; i < 100; i++) {
+    pid_calc();
+  }
+  TEST_ASSERT_EQUAL_FLOAT(0.0f, state.pid_i_term.roll);
+  TEST_ASSERT_EQUAL_FLOAT(0.0f, state.pid_i_term.pitch);
+}
 #endif
+
+void test_pid_iterm_decay_clamps_large_looptime(void) {
+  pid_setUp();
+  flags.arm_state = 1;
+  flags.in_air = 1;
+  profile.pid.pid_rates[0].kp = {};
+  profile.pid.pid_rates[0].kd = {};
+  profile.pid.pid_rates[0].ki = {{100.0f, 100.0f, 100.0f}};
+  pid_init();
+
+  state.error.roll = 1.0f;
+  for (int i = 0; i < 100; i++) {
+    pid_calc();
+  }
+  TEST_ASSERT_GREATER_THAN_FLOAT(0.0f, state.pid_i_term.roll);
+
+  // Disarm with a long loop pause (> 50 ms ITERM_DECAY_TIME): must clamp to 0, not invert sign.
+  flags.arm_state = 0;
+  flags.in_air = 0;
+  state.looptime = 0.2f;
+  state.looptime_inverse = 5.0f;
+  pid_calc();
+  TEST_ASSERT_EQUAL_FLOAT(0.0f, state.pid_i_term.roll);
+}
 
 // Test voltage compensation
 void test_pid_voltage_compensation(void) {
@@ -423,4 +687,18 @@ void test_angle_pid_rth_damps_rotation_without_target_kick(void) {
     TEST_ASSERT_FLOAT_WITHIN(0.00001f, 0, angle_pid(axis));
     state.nav_state = NAV_STATE_CLIMB;
   }
+}
+
+void test_angle_pid_failsafe_hold_damps_without_kick(void) {
+  pid_setUp();
+  flags.failsafe_hold = 1;
+  profile.pid.small_angle.kp = profile.pid.big_angle.kp = 1.0f;
+  profile.pid.small_angle.kd = profile.pid.big_angle.kd = 3.0f;
+
+  state.angle_error.roll = 0.0f;
+  angle_pid(0);
+  state.angle_error.roll = 0.2f;
+  TEST_ASSERT_FLOAT_WITHIN(1e-5f, 0.2f, angle_pid(0));
+  state.gyro.roll = 1.0f;
+  TEST_ASSERT_FLOAT_WITHIN(1e-5f, 0.2f - 0.0096f, angle_pid(0));
 }
