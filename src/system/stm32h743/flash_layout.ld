@@ -144,17 +144,15 @@ SECTIONS
     _fast_ram_end = .;       /* create a global symbol at fast_ram end */
   } >FAST_RAM AT> FLASH
 
-  _dma_ram_data = LOADADDR(.dma_ram);
-  .dma_ram :
+  .dma_ram (NOLOAD) :
   {
     . = ALIGN(4);
-    _dma_ram_start = .;       /* create a global symbol at dma_ram start */
-    *(.dma_ram)
-    *(.dma_ram*)
-    
+    _dma_ram_start = .;
+    *(.bss.dma_ram)
+    *(.bss.dma_ram*)
     . = ALIGN(4);
-    _dma_ram_end = .;       /* create a global symbol at dma_ram end */
-  } >DMA_RAM AT> FLASH
+    _dma_ram_end = .;
+  } >DMA_RAM
 
   /* Uninitialized data section into "RAM" Ram type memory */
   . = ALIGN(4);
