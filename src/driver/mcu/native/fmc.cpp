@@ -26,9 +26,12 @@ static FILE *open_file() {
 }
 
 flash_word_t fmc_read(uint32_t addr) {
+  flash_word_t value = ~static_cast<flash_word_t>(0);
   FILE *file = open_file();
+  if (file == NULL) {
+    return value;
+  }
   fseek(file, addr, SEEK_SET);
-  flash_word_t value;
   fread(&value, sizeof(flash_word_t), 1, file);
   fclose(file);
   return value;
@@ -36,14 +39,20 @@ flash_word_t fmc_read(uint32_t addr) {
 
 void fmc_read_buf(uint32_t addr, uint8_t *data, uint32_t size) {
   FILE *file = open_file();
+  if (file == NULL) {
+    return;
+  }
   fseek(file, addr, SEEK_SET);
-  fread(data, size, 1, file);
+  fread(data, 1, size, file);
   fclose(file);
 }
 
 void fmc_write_buf(uint32_t addr, uint8_t *data, uint32_t size) {
   FILE *file = open_file();
+  if (file == NULL) {
+    return;
+  }
   fseek(file, addr, SEEK_SET);
-  fwrite(data, size, 1, file);
+  fwrite(data, 1, size, file);
   fclose(file);
 }

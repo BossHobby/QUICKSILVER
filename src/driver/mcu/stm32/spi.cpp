@@ -169,6 +169,9 @@ void spi_reconfigure(spi_bus_device_t *bus) {
   spi_device_t *config = &spi_dev[bus->port];
   const spi_port_def_t *port = &spi_port_defs[bus->port];
 
+  if (config->hz != bus->hz || config->mode != bus->mode) {
+    LL_SPI_Disable(port->channel);
+  }
   if (config->hz != bus->hz) {
     config->hz = bus->hz;
     LL_SPI_SetBaudRatePrescaler(port->channel, spi_find_divider(bus));
@@ -195,6 +198,10 @@ void spi_reconfigure(spi_bus_device_t *bus) {
       LL_SPI_SetClockPhase(port->channel, LL_SPI_PHASE_2EDGE);
       LL_SPI_SetClockPolarity(port->channel, LL_SPI_POLARITY_HIGH);
     }
+#ifndef STM32H7
+    // Drive SCK to the new idle polarity before CSN is asserted.
+    LL_SPI_Enable(port->channel);
+#endif
   }
 }
 
@@ -207,9 +214,9 @@ void spi_dma_transfer_begin(spi_ports_t port, uint8_t *buffer, uint32_t length, 
   LL_SPI_SetTransferDirection(spi_port_defs[port].channel, has_rx ? LL_SPI_FULL_DUPLEX : LL_SPI_SIMPLEX_TX);
   spi_dev[port].dma_rx_done = false;
 #else
-  // dummy read
-  while (LL_SPI_IsActiveFlag_RXNE(spi_port_defs[port].channel) || LL_SPI_IsActiveFlag_OVR(spi_port_defs[port].channel))
+  while (LL_SPI_IsActiveFlag_RXNE(spi_port_defs[port].channel))
     LL_SPI_ReceiveData8(spi_port_defs[port].channel);
+  LL_SPI_ClearFlag_OVR(spi_port_defs[port].channel);
   spi_dev[port].dma_rx_done = !has_rx;
 #endif
   spi_dev[port].dma_tx_done = false;
@@ -220,11 +227,6 @@ void spi_dma_transfer_begin(spi_ports_t port, uint8_t *buffer, uint32_t length, 
 
   while (LL_DMA_IsEnabledStream(dma_tx->port, dma_tx->stream_index))
     ;
-
-  LL_DMA_SetMemoryAddress(dma_tx->port, dma_tx->stream_index, (uint32_t)buffer);
-  LL_DMA_SetDataLength(dma_tx->port, dma_tx->stream_index, length);
-  LL_DMA_EnableStream(dma_tx->port, dma_tx->stream_index);
-  LL_SPI_EnableDMAReq_TX(spi_port_defs[port].channel);
 
   if (has_rx) {
     const dma_stream_def_t *dma_rx = &dma_stream_defs[target.dma[spi_port_defs[port].dma_rx].dma];
@@ -239,6 +241,11 @@ void spi_dma_transfer_begin(spi_ports_t port, uint8_t *buffer, uint32_t length, 
     LL_DMA_EnableStream(dma_rx->port, dma_rx->stream_index);
     LL_SPI_EnableDMAReq_RX(spi_port_defs[port].channel);
   }
+
+  LL_DMA_SetMemoryAddress(dma_tx->port, dma_tx->stream_index, (uint32_t)buffer);
+  LL_DMA_SetDataLength(dma_tx->port, dma_tx->stream_index, length);
+  LL_DMA_EnableStream(dma_tx->port, dma_tx->stream_index);
+  LL_SPI_EnableDMAReq_TX(spi_port_defs[port].channel);
 
 #ifdef STM32H7
   LL_SPI_SetTransferSize(spi_port_defs[port].channel, length);
@@ -387,13 +394,9 @@ static void txn_finish(spi_ports_t port) {
   LL_SPI_ClearFlag_TXTF(spi_port_defs[port].channel);
   LL_SPI_ClearFlag_EOT(spi_port_defs[port].channel);
 #else
-  // read to clear overrun flag and drain RX FIFO
-#ifdef STM32G4
-  while (LL_SPI_IsActiveFlag_RXNE(spi_port_defs[port].channel) || LL_SPI_IsActiveFlag_OVR(spi_port_defs[port].channel))
+  while (LL_SPI_IsActiveFlag_RXNE(spi_port_defs[port].channel))
     LL_SPI_ReceiveData8(spi_port_defs[port].channel);
-#else
-  LL_SPI_ReceiveData8(spi_port_defs[port].channel);
-#endif
+  LL_SPI_ClearFlag_OVR(spi_port_defs[port].channel);
 #endif
 
   LL_SPI_Disable(spi_port_defs[port].channel);

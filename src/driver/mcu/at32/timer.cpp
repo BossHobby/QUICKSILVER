@@ -77,6 +77,11 @@ const timer_def_t timer_defs[TIMER_MAX] = {
         .irq = TMR8_TRG_HALL_TMR14_IRQn,
         .instance = TMR14,
     },
+    [TIMER20] = {
+        .rcc = RCC_ENCODE(TMR20),
+        .irq = TMR20_OVF_IRQn,
+        .instance = TMR20,
+    },
 };
 
 void timer_up_init(timer_index_t tim, uint16_t divider, uint32_t period) {
@@ -230,6 +235,9 @@ void TMR8_BRK_TMR12_IRQHandler() {
   timer_irq_handler();
 }
 void TMR8_TRG_HALL_TMR14_IRQHandler() {
+  timer_irq_handler();
+}
+void TMR20_OVF_IRQHandler() {
   timer_irq_handler();
 }
 }

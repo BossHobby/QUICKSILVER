@@ -42,7 +42,7 @@ void calibrate_channels();
 void set_address(uint8_t is_bind);
 uint8_t next_channel(uint8_t skip);
 
-static void frsky_d8_set_rc_data() {
+static bool frsky_d8_set_rc_data() {
   uint16_t channels[FRSKY_D8_CHANNEL_COUNT];
 
   channels[0] = (uint16_t)(((rx_spi_packet[10] & 0x0F) << 8 | rx_spi_packet[6]));
@@ -61,13 +61,9 @@ static void frsky_d8_set_rc_data() {
   // this check terrifies me, but betaflight has something similar
   for (uint8_t i = 0; i < FRSKY_D8_CHANNEL_COUNT; i++) {
     if (channels[i] < 1200 || channels[i] > 3300) {
-      return;
+      return false;
     }
   }
-
-  // if we made it this far, data is ready
-  flags.rx_ready = 1;
-  flags.failsafe_signal_lost = 0;
 
   for (uint32_t channel = 0; channel < FRSKY_D8_CHANNEL_COUNT; channel++) {
     const int32_t raw = constrain(channels[channel], 1200, 3300);
@@ -81,6 +77,7 @@ static void frsky_d8_set_rc_data() {
   if (profile.receiver.lqi_source == RX_LQI_SOURCE_CHANNEL && rssi_channel < FRSKY_D8_CHANNEL_COUNT) {
     rx_lqi_update_direct((channels[rssi_channel] - 1500) * 100.f / 1500.f);
   }
+  return true;
 }
 
 #ifdef FRSKY_ENABLE_HUB_TELEMETRY
@@ -329,23 +326,16 @@ void rx_frsky_d8_init() {
 }
 
 bool rx_frsky_d8_check() {
-  bool channels_received = false;
-
   if (CoreDebug->DHCSR & CoreDebug_DHCSR_C_DEBUGEN_Msk)
-    return channels_received;
+    return false;
 
   if (protocol_state <= FRSKY_STATE_BIND_COMPLETE) {
     frsky_handle_bind();
-    return channels_received;
+    return false;
   }
 
-  if (frsky_d8_handle_packet()) {
-    frsky_d8_set_rc_data();
-    channels_received = true;
-  }
-
+  const bool channels_received = frsky_d8_handle_packet() && frsky_d8_set_rc_data();
   rx_lqi_update(LQI_FPS);
-
   return channels_received;
 }
 

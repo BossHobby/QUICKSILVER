@@ -10,6 +10,7 @@
 #define SERVO_TIMER_FREQ 1000000
 
 static resource_tag_t servo_tags[MOTOR_PIN_MAX];
+static gpio_pins_t servo_pins[MOTOR_PIN_MAX];
 
 void servo_pwm_init(const gpio_pins_t *pins, uint16_t pwm_hz, const float *values) {
   gpio_config_t gpio_init;
@@ -26,11 +27,12 @@ void servo_pwm_init(const gpio_pins_t *pins, uint16_t pwm_hz, const float *value
   tim_oc_init.OCIdleState = LL_TIM_OCIDLESTATE_LOW;
   tim_oc_init.CompareValue = SERVO_PULSE_CENTER;
 
-  const uint16_t divider = (PWM_CLOCK_FREQ_HZ / SERVO_TIMER_FREQ) - 1;
+  const uint16_t divider = PWM_CLOCK_FREQ_HZ / SERVO_TIMER_FREQ;
   const uint32_t period = SERVO_TIMER_FREQ / pwm_hz;
 
   for (uint32_t i = 0; i < MOTOR_PIN_MAX; i++) {
     if (pins[i] == PIN_NONE) {
+      servo_pins[i] = PIN_NONE;
       continue;
     }
 
@@ -40,24 +42,32 @@ void servo_pwm_init(const gpio_pins_t *pins, uint16_t pwm_hz, const float *value
       servo_tags[i] = tag;
     }
     if (tag == 0) {
+      servo_pins[i] = PIN_NONE;
       continue;
     }
+
+    servo_pins[i] = pins[i];
 
     const timer_index_t tim = TIMER_TAG_TIM(tag);
     const timer_channel_t ch = TIMER_TAG_CH(tag);
     gpio_pin_init_tag(pins[i], gpio_init, tag);
-    timer_up_init(tim, divider, period);
-    tim_oc_init.CompareValue = SERVO_PULSE_CENTER + values[i] * (SERVO_PULSE_MAX - SERVO_PULSE_CENTER);
+    timer_up_init(tim, divider, period - 1);
+    LL_TIM_EnableARRPreload(timer_defs[tim].instance);
+    const float val = constrain(values[i], -1.0f, 1.0f);
+    tim_oc_init.CompareValue = (uint32_t)(SERVO_PULSE_CENTER + val * (SERVO_PULSE_MAX - SERVO_PULSE_CENTER));
     LL_TIM_OC_Init(timer_defs[tim].instance, timer_channel_val(ch), &tim_oc_init);
+    LL_TIM_OC_EnablePreload(timer_defs[tim].instance, timer_channel_val(ch));
     LL_TIM_EnableCounter(timer_defs[tim].instance);
-    LL_TIM_EnableAllOutputs(timer_defs[tim].instance);
+    if (IS_TIM_BREAK_INSTANCE(timer_defs[tim].instance)) {
+      LL_TIM_EnableAllOutputs(timer_defs[tim].instance);
+    }
   }
 }
 
 void servo_pwm_write(const float *values) {
   for (uint32_t i = 0; i < MOTOR_PIN_MAX; i++) {
     const resource_tag_t tag = servo_tags[i];
-    if (tag == 0) {
+    if (servo_pins[i] == PIN_NONE || tag == 0) {
       continue;
     }
 
@@ -88,23 +98,17 @@ void servo_pwm_write(const float *values) {
 
 void servo_pwm_stop() {
   gpio_config_t gpio_init = gpio_config_default();
+  gpio_init.mode = GPIO_INPUT;
 
   for (uint32_t i = 0; i < MOTOR_PIN_MAX; i++) {
     const resource_tag_t tag = servo_tags[i];
-    if (tag == 0) {
+    if (servo_pins[i] == PIN_NONE || tag == 0) {
       continue;
     }
 
     LL_TIM_DisableCounter(timer_defs[TIMER_TAG_TIM(tag)].instance);
-
-    for (uint32_t j = 0; j < GPIO_AF_MAX; j++) {
-      const gpio_af_t *func = &gpio_pin_afs[j];
-      if (func->tag != tag) {
-        continue;
-      }
-      gpio_pin_init(func->pin, gpio_init);
-      break;
-    }
+    gpio_pin_init(servo_pins[i], gpio_init);
+    servo_pins[i] = PIN_NONE;
   }
 }
 

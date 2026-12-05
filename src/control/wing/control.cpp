@@ -284,21 +284,21 @@ bool control_failsafe_active() {
 
 HOT_CODE void control() {
   const float previous_throttle = state.throttle;
+
+  control_failsafe_update();
+  control_update_arming();
+
   if (flags.usb_active && motor_test.active) {
-    flags.arm_state = 1;
-    flags.on_ground = 0;
     flags.motortest_override = 1;
     flags.controls_override = 0;
   } else {
     flags.motortest_override = 0;
   }
 
-  control_failsafe_update();
   if (flags.controls_override) {
     state.rx_filtered = state.rx_override;
   }
 
-  control_update_arming();
   wing_update_throttle();
   state.throttle = wing_autolaunch_throttle();
   // Stage 1 centers the sticks before navigation's next 10 ms update. Keep
@@ -313,6 +313,11 @@ HOT_CODE void control() {
   if (wing_mode == WING_MODE_MANUAL && !launch_stabilized) {
     pid_reset_i();
     angle_pid_reset();
+    state.setpoint = {};
+    state.error = {};
+    state.pid_p_term = {};
+    state.pid_d_term = {};
+    state.pidoutput = {};
     state.mixer_source[OUTPUT_SOURCE_THROTTLE] = state.throttle;
     state.mixer_source[OUTPUT_SOURCE_ROLL] = constrain(state.rx_filtered.roll, -1.0f, 1.0f);
     state.mixer_source[OUTPUT_SOURCE_PITCH] = constrain(state.rx_filtered.pitch, -1.0f, 1.0f);
@@ -322,6 +327,7 @@ HOT_CODE void control() {
   }
 
   if (flags.motortest_override) {
+    flags.on_ground = 1;
     wing_apply_test_outputs();
   } else if (!flags.arm_state || flags.failsafe_outputs_blocked) {
     flags.on_ground = 1;

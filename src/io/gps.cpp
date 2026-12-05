@@ -711,7 +711,31 @@ static void gps_handle_mon_ver(const uint8_t *payload, const uint16_t size) {
   if (size < 40)
     return;
 
-  const uint32_t version = strtoul((const char *)(payload + 30), NULL, 16);
+  uint32_t version = 0;
+  uint32_t i = 30;
+  while (i < 40 && (payload[i] == ' ' || payload[i] == '\t'))
+    i++;
+  if (i + 1 < 40 && payload[i] == '0' && (payload[i + 1] == 'x' || payload[i + 1] == 'X'))
+    i += 2;
+  for (; i < 40 && payload[i] != '\0'; i++) {
+    const uint8_t c = payload[i];
+    uint8_t nibble = 0;
+    if (c >= '0' && c <= '9') {
+      nibble = c - '0';
+    } else if (c >= 'a' && c <= 'f') {
+      nibble = 10 + (c - 'a');
+    } else if (c >= 'A' && c <= 'F') {
+      nibble = 10 + (c - 'A');
+    } else {
+      break;
+    }
+    if (version > 0x0FFFFFFFU) {
+      version = 0;
+      break;
+    }
+    version = (version << 4) | nibble;
+  }
+
   if (version != VER_M8 && version != VER_M9 && version != VER_M10) {
     gps_status.version = VER_INVALID;
     gps_status.state = GPS_NOT_DETECTED;

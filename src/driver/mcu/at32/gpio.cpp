@@ -2,6 +2,7 @@
 
 #include "core/project.h"
 #include "driver/adc.h"
+#include "driver/interrupt.h"
 #include "driver/rcc.h"
 #include "driver/timer.h"
 
@@ -40,25 +41,33 @@ void gpio_ports_init() {
 }
 
 void gpio_pin_init(gpio_pins_t pin, gpio_config_t config) {
+  if (pin == PIN_NONE || pin >= PINS_MAX) {
+    return;
+  }
+
   const uint32_t pin_index = gpio_pin_defs[pin].pin_index;
   volatile gpio_type *port = gpio_pin_defs[pin].port;
+  const uint32_t shift2 = pin_index * 2;
 
-  port->cfgr &= (uint32_t) ~(0x03 << (pin_index * 2));
-  port->cfgr |= (uint32_t)(mode_map[config.mode] << (pin_index * 2));
-
-  port->omode &= (uint32_t) ~(0x01 << (pin_index));
-  port->omode |= (uint32_t)(output_map[config.output] << (pin_index));
-
-  port->odrvr &= (uint32_t) ~(0x03 << (pin_index * 2));
-  port->odrvr |= (uint32_t)(speed_map[config.drive] << (pin_index * 2));
-
-  port->pull &= (uint32_t) ~(0x03 << (pin_index * 2));
-  port->pull |= (uint32_t)(pull_map[config.pull] << (pin_index * 2));
+  ATOMIC_BLOCK_ALL {
+    port->omode = (port->omode & ~(1U << pin_index)) | ((uint32_t)output_map[config.output] << pin_index);
+    port->odrvr = (port->odrvr & ~(3U << shift2)) | ((uint32_t)speed_map[config.drive] << shift2);
+    port->pull = (port->pull & ~(3U << shift2)) | ((uint32_t)pull_map[config.pull] << shift2);
+    port->cfgr = (port->cfgr & ~(3U << shift2)) | ((uint32_t)mode_map[config.mode] << shift2);
+  }
 }
 
 void gpio_pin_init_af(gpio_pins_t pin, gpio_config_t config, uint8_t af) {
-  gpio_pin_init(pin, config);
-  gpio_pin_mux_config(gpio_pin_defs[pin].port, (gpio_pins_source_type)gpio_pin_defs[pin].pin_index, (gpio_mux_sel_type)af);
+  if (pin == PIN_NONE || pin >= PINS_MAX) {
+    return;
+  }
+
+  ATOMIC_BLOCK_ALL {
+    if (config.mode == GPIO_ALTERNATE) {
+      gpio_pin_mux_config(gpio_pin_defs[pin].port, (gpio_pins_source_type)gpio_pin_defs[pin].pin_index, (gpio_mux_sel_type)af);
+    }
+    gpio_pin_init(pin, config);
+  }
 }
 
 #define GPIO_AF(pin, af, tag)

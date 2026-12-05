@@ -117,7 +117,7 @@ TickType_t led_update() {
   static uint32_t last_update_us = 0;
   const uint32_t now = time_micros();
   if (now - last_update_us < LED_UPDATE_PERIOD_US) {
-    return pdMS_TO_TICKS((LED_UPDATE_PERIOD_US - (now - last_update_us)) / 1000);
+    return pdMS_TO_TICKS((LED_UPDATE_PERIOD_US - (now - last_update_us) + 999) / 1000);
   }
   last_update_us = now;
 

@@ -4,9 +4,11 @@
 
 #include "control/control.h" // for state
 #include "core/flash.h"
+#include "core/profile.h"
 #include "core/project.h"
 #include "driver/rx/a7105.h"
 #include "driver/time.h"
+#include "util/mutex.h"
 #include "util/util.h"
 
 #if defined(USE_RX_SPI_FLYSKY)
@@ -123,9 +125,14 @@ static uint8_t flysky_check_packet() {
     if (((time_micros() - flysky.last_bind_time) > 250000) && flysky.rx_channel_map[0] != 0 && flysky.tx_id != 0) {
       result = 1;
       flysky.bound = true;
-      profile_receiver_bind_flysky_t *bind_data = flysky_get_bind_data();
-      bind_data->tx_id = flysky.tx_id; // store tx_id
-      memcpy(bind_data->rx_channel_map, flysky.rx_channel_map, sizeof(bind_data->rx_channel_map) / sizeof(bind_data->rx_channel_map[0]));
+      if (!flags.arm_state && !flags.in_air) {
+        mutex_guard_t configuration(profile_mutex);
+        if (!flags.arm_state && !flags.in_air) {
+          profile_receiver_bind_flysky_t *bind_data = flysky_get_bind_data();
+          bind_data->tx_id = flysky.tx_id;
+          memcpy(bind_data->rx_channel_map, flysky.rx_channel_map, sizeof(bind_data->rx_channel_map) / sizeof(bind_data->rx_channel_map[0]));
+        }
+      }
     }
   }
 
@@ -136,31 +143,22 @@ static uint8_t flysky_check_packet() {
 // Called once every main loop iteration
 static bool rx_flysky_check(void) {
   const uint32_t now = time_micros();
-  bool channels_received = false;
 
   // Check if we have new packet data
   const uint8_t status = flysky_check_packet();
-  if (!status) {
-    // nothing
-  } else if (status == 1) {
+  if (status == 1) {
     // We've just bound
     state.rx_status = RX_SPI_STATUS_BOUND;
     flags.rx_mode = RXMODE_NORMAL;
-  } else {
+  } else if (status > 1) {
     // We've processed a packet containing channel data
-    const int num_avail_channels = status;
-    channels_received = true;
+    const int num_avail_channels = MIN((int)status, RX_CHANNEL_MAX);
     flysky.last_rx_time = now;
     state.rx_status = RX_SPI_STATUS_BOUND;
     flags.rx_mode = RXMODE_NORMAL;
-    flags.rx_ready = 1;
-    flags.failsafe_signal_lost = 0;
     rx_lqi_got_packet();
 
     for (int i = 0; i < num_avail_channels; i++) {
-      if (i >= RX_CHANNEL_MAX) {
-        break;
-      }
       const uint16_t raw = constrain(flysky.channel_data[i], 1000, 2000);
       rx_channels[i] = (uint16_t)(((uint32_t)(raw - 1000) * 65535) / (2000 - 1000));
     }
@@ -175,7 +173,7 @@ static bool rx_flysky_check(void) {
 
   rx_lqi_update(flysky.expected_fps);
 
-  return channels_received;
+  return status > 1;
 }
 
 static void rx_flysky_init_common(uint8_t start_channel) {

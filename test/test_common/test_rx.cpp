@@ -16,6 +16,7 @@
 #include "rx/crsf.h"
 #include "rx/rx.h"
 #include "rx/rx_serial.h"
+#include "rx/stick_wizard.h"
 #include "util/ring_buffer.h"
 
 extern uint16_t adc_set_raw_value(adc_chan_t chan, uint16_t value);
@@ -39,6 +40,8 @@ void test_crsf_battery_current_units() {
 }
 
 static void rx_serial_test_port() {
+  ring_buffer_clear(serial_rx.rx_buffer);
+  ring_buffer_clear(serial_rx.tx_buffer);
   target.serial_ports[SERIAL_PORT1] = (target_serial_port_t){
       .index = 1,
       .rx = PIN_A10,
@@ -47,6 +50,13 @@ static void rx_serial_test_port() {
   };
   serial_rx.config.port = SERIAL_PORT_INVALID;
   profile.serial.rx = SERIAL_PORT1;
+}
+
+static void rx_serial_test_update() {
+  if (rx_serial_check()) {
+    simulator_rx_test_frame(rx_channels);
+  }
+  rx_update();
 }
 
 void test_rx_serial_protocol_selects_port_configuration() {
@@ -113,8 +123,10 @@ void test_rx_serial_autodetect_selects_protocol_in_profile() {
   frame[0] = 0x0f;
   for (uint32_t i = 0; i < 41; i++) {
     ring_buffer_write_multi(serial_rx.rx_buffer, frame, sizeof(frame));
-    rx_serial_check();
+    rx_serial_test_update();
   }
+  TEST_ASSERT_FALSE(flags.rx_ready);
+  rx_process();
 
   TEST_ASSERT_EQUAL(RX_PROTOCOL_SBUS, state.rx_protocol);
   TEST_ASSERT_EQUAL(RX_PROTOCOL_SBUS, profile.receiver.protocol);
@@ -129,6 +141,223 @@ void test_rx_serial_autodetect_selects_protocol_in_profile() {
   flags = saved_flags;
   profile = saved_profile;
   target = saved_target;
+}
+
+static void pack_sbus_ch4_frame(uint8_t frame[25], uint16_t ch2_throttle, uint16_t ch4_arm) {
+  memset(frame, 0, 25);
+  frame[0] = 0x0f;
+  // Default role_map puts throttle on channel 2 (bits 22..32); AUX_ARMING uses channel 4 (bits 44..54).
+  const uint64_t bits = (uint64_t)(992 & 0x07FF) |
+                        ((uint64_t)(992 & 0x07FF) << 11) |
+                        ((uint64_t)(ch2_throttle & 0x07FF) << 22) |
+                        ((uint64_t)(992 & 0x07FF) << 33) |
+                        ((uint64_t)(ch4_arm & 0x07FF) << 44);
+  for (uint32_t i = 0; i < 7; i++) {
+    frame[1 + i] = (bits >> (i * 8)) & 0xFF;
+  }
+}
+
+void test_rx_serial_autodetect_blocks_power_up_arm_switch() {
+  const auto saved_state = state;
+  const auto saved_flags = flags;
+  const auto saved_profile = profile;
+  const auto saved_target = target;
+
+  state = {};
+  flags = {};
+  profile_set_defaults(&profile);
+  rx_serial_test_port();
+  profile.receiver.protocol = RX_PROTOCOL_SERIAL_AUTO;
+  profile.receiver.invert = 0;
+  profile.receiver.aux[AUX_ARMING] = (aux_function_map_t){RX_CHANNEL_5, AUX_VALUE_MID, AUX_VALUE_MAX};
+  profile.receiver.aux[AUX_PREARM] = (aux_function_map_t){RX_CHANNEL_ON, 0, AUX_VALUE_MAX};
+  state.looptime_autodetect = 1000.0f;
+  rx_init();
+
+  bool sbus_candidate = false;
+  for (uint32_t i = 0; i < 20 && !sbus_candidate; i++) {
+    time_test_advance_us(1001000);
+    rx_serial_test_update();
+    rx_process();
+    control_update_arming();
+    sbus_candidate = serial_rx.config.baudrate == 100000 && !serial_rx.config.invert;
+  }
+  TEST_ASSERT_TRUE(sbus_candidate);
+
+  // Feed SBUS frames with idle throttle (172 -> 0.0, or 992 -> 0.5 on rover) and AUX_ARMING held high (1811).
+#ifdef VEHICLE_ROVER
+  const uint16_t safe_throttle = 992;
+#else
+  const uint16_t safe_throttle = 172;
+#endif
+  uint8_t armed_frame[25];
+  pack_sbus_ch4_frame(armed_frame, safe_throttle, 1811);
+
+  for (uint32_t i = 0; i < 45; i++) {
+    ring_buffer_write_multi(serial_rx.rx_buffer, armed_frame, sizeof(armed_frame));
+    rx_serial_test_update();
+    // Simulate Flight running before and after IO publishes the locked frame.
+    control_update_arming();
+    TEST_ASSERT_FALSE(flags.arm_state);
+    rx_process();
+    control_update_arming();
+    TEST_ASSERT_FALSE(flags.arm_state);
+  }
+
+  TEST_ASSERT_TRUE(flags.rx_ready);
+  TEST_ASSERT_TRUE((flags.arming_disabled_flags & ARMING_DISABLED_ARM_SWITCH) != 0);
+
+  // Lowering the arm switch clears the power-up latch, and raising it arms cleanly.
+  uint8_t disarmed_frame[25];
+  pack_sbus_ch4_frame(disarmed_frame, safe_throttle, 172);
+  for (uint32_t i = 0; i < 8; i++) {
+    ring_buffer_write_multi(serial_rx.rx_buffer, disarmed_frame, sizeof(disarmed_frame));
+    rx_serial_test_update();
+    rx_process();
+    control_update_arming();
+  }
+  TEST_ASSERT_EQUAL_UINT32(0, flags.arming_disabled_flags & ARMING_DISABLED_ARM_SWITCH);
+  TEST_ASSERT_FALSE(flags.arm_state);
+
+  for (uint32_t i = 0; i < 8; i++) {
+    ring_buffer_write_multi(serial_rx.rx_buffer, armed_frame, sizeof(armed_frame));
+    rx_serial_test_update();
+    rx_process();
+    control_update_arming();
+  }
+  TEST_ASSERT_TRUE(flags.arm_state);
+
+  state.aux_active = 0;
+  flags.rx_ready = 0;
+  control_update_arming();
+
+  state = saved_state;
+  flags = saved_flags;
+  profile = saved_profile;
+  target = saved_target;
+}
+
+void test_stick_wizard_preserves_idle_throttle_and_defers_save() {
+  const auto saved_state = state;
+  const auto saved_flags = flags;
+  const auto saved_profile = profile;
+
+  state = {};
+  flags = {};
+  profile_set_defaults(&profile);
+  profile_mutex_init();
+  profile.receiver.protocol = RX_PROTOCOL_INVALID;
+  state.looptime_autodetect = 1000.0f;
+  rx_init();
+
+  uint16_t frame[RX_CHANNEL_MAX] = {};
+  frame[0] = 32768; // roll center
+  frame[1] = 32768; // pitch center
+#ifdef VEHICLE_ROVER
+  frame[2] = 32768; // rover throttle trigger is spring-centered at neutral
+#else
+  frame[2] = 0;     // multi/wing throttle idle (-1.0 raw)
+#endif
+  frame[3] = 32768; // yaw/steering center
+
+  simulator_rx_test_frame(frame);
+  rx_update();
+  rx_process();
+
+  stick_wizard_start(true);
+  TEST_ASSERT_EQUAL(STICK_WIZARD_START, state.stick_calibration_wizard);
+
+  // Active stick wizard blocks arming.
+  control_update_arming();
+  TEST_ASSERT_TRUE((flags.arming_disabled_flags & ARMING_DISABLED_CONFIGURATOR) != 0);
+
+  simulator_rx_test_frame(frame);
+  rx_update();
+  rx_process();
+  TEST_ASSERT_EQUAL(STICK_WIZARD_CAPTURE_STICKS, state.stick_calibration_wizard);
+
+  // Sweep sticks to min and max across the USB capture window, returning to idle/neutral throttle.
+  frame[0] = 0;
+  frame[1] = 0;
+  frame[2] = 0;
+  frame[3] = 0;
+  simulator_rx_test_frame(frame);
+  rx_update();
+  time_test_advance_us(1000000);
+  rx_process();
+
+  frame[0] = 65535;
+  frame[1] = 65535;
+  frame[2] = 65535;
+  frame[3] = 65535;
+  simulator_rx_test_frame(frame);
+  rx_update();
+  time_test_advance_us(1000000);
+  rx_process();
+
+  frame[0] = 32768;
+  frame[1] = 32768;
+#ifdef VEHICLE_ROVER
+  frame[2] = 32768;
+#else
+  frame[2] = 0; // Pilot leaves throttle at idle entering confirmation.
+#endif
+  frame[3] = 32768;
+  simulator_rx_test_frame(frame);
+  rx_update();
+  time_test_advance_us(18100000);
+  rx_process();
+  TEST_ASSERT_EQUAL(STICK_WIZARD_WAIT_FOR_CONFIRM, state.stick_calibration_wizard);
+
+  // Confirm calibration by sweeping all roles to min and max again.
+  frame[0] = 0;
+  frame[1] = 0;
+  frame[2] = 0;
+  frame[3] = 0;
+  simulator_rx_test_frame(frame);
+  rx_update();
+  time_test_advance_us(100000);
+  rx_process();
+  TEST_ASSERT_EQUAL(STICK_WIZARD_WAIT_FOR_CONFIRM, state.stick_calibration_wizard);
+
+  frame[0] = 65535;
+  frame[1] = 65535;
+  frame[2] = 65535;
+  frame[3] = 65535;
+  simulator_rx_test_frame(frame);
+  rx_update();
+  time_test_advance_us(100000);
+  rx_process();
+  // Flight marks CONFIRMED without blocking on flash; USB worker completes the save.
+  TEST_ASSERT_EQUAL(STICK_WIZARD_CONFIRMED, state.stick_calibration_wizard);
+  stick_wizard_save_update();
+  TEST_ASSERT_EQUAL(STICK_WIZARD_SUCCESS, state.stick_calibration_wizard);
+
+  // Idle/minimum throttle must remain finite and map to 0.0 across vehicles.
+  frame[0] = 32768;
+  frame[1] = 32768;
+  frame[2] = 0;
+  frame[3] = 32768;
+  for (uint32_t i = 0; i < 16; i++) {
+    simulator_rx_test_frame(frame);
+    rx_update();
+    rx_process();
+  }
+  TEST_ASSERT_TRUE(isfinite(state.rx_filtered.throttle));
+  TEST_ASSERT_FLOAT_WITHIN(0.01f, 0.0f, state.rx_filtered.throttle);
+
+  // Full throttle maps to 1.0.
+  frame[2] = 65535;
+  for (uint32_t i = 0; i < 16; i++) {
+    simulator_rx_test_frame(frame);
+    rx_update();
+    rx_process();
+  }
+  TEST_ASSERT_FLOAT_WITHIN(0.01f, 1.0f, state.rx_filtered.throttle);
+
+  state = saved_state;
+  flags = saved_flags;
+  profile = saved_profile;
 }
 
 void test_rx_reset_bind_clears_data_and_requests_dsm_bind() {

@@ -594,7 +594,12 @@ bool serial_hard_set_baudrate(serial_port_t *serial, uint32_t baudrate) {
 }
 
 bool serial_write_bytes(serial_port_t *serial, const uint8_t *data, const uint32_t size) {
-  if (!serial || !data || !serial->tx_buffer || serial->config.port <= SERIAL_PORT_INVALID || serial->config.port >= SERIAL_PORT_MAX) {
+  if (!serial || !data || !serial->tx_buffer || serial->config.port <= SERIAL_PORT_INVALID) {
+    return false;
+  }
+
+  const bool is_soft = serial_is_soft(serial->config.port);
+  if (!is_soft && serial->config.port >= SERIAL_PORT_MAX) {
     return false;
   }
 
@@ -602,7 +607,6 @@ bool serial_write_bytes(serial_port_t *serial, const uint8_t *data, const uint32
     return true;
   }
 
-  const bool is_soft = serial_is_soft(serial->config.port);
   const usart_port_def_t *port = is_soft ? NULL : &usart_port_defs[serial->config.port];
 
   uint32_t written = 0;

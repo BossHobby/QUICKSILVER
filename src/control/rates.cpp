@@ -140,7 +140,7 @@ float input_rate_max(uint32_t axis) {
 }
 
 vec3_t input_rates_calc() {
-  vec3_t rates;
+  vec3_t rates = {};
   vec3_t expo = input_get_expo();
 
   switch (profile_current_rates()->mode) {
@@ -166,7 +166,7 @@ vec3_t input_rates_calc() {
 
 float input_throttle_calc(float throttle) {
   const float expo = profile.rate.throttle_expo;
-  const float mid = profile.rate.throttle_mid;
+  const float mid = constrain(profile.rate.throttle_mid, 0.01f, 0.99f);
   const float throttle_minus_mid = throttle - mid;
 
   float divisor = 1;

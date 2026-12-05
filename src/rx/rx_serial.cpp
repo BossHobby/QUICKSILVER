@@ -128,11 +128,7 @@ static packet_status_t rx_serial_process(rx_protocol_t proto) {
 
 static void serial_rx_init(rx_protocol_t proto, bool invert) {
   mutex_guard_t configuration(profile_mutex);
-  if (profile.serial.rx == SERIAL_PORT_INVALID) {
-    return;
-  }
-
-  if (serial_is_soft(profile.serial.rx)) {
+  if (profile.serial.rx <= SERIAL_PORT_INVALID || profile.serial.rx >= SERIAL_PORT_MAX) {
     return;
   }
 
@@ -201,7 +197,7 @@ static void serial_rx_init(rx_protocol_t proto, bool invert) {
 
 // Cycles the candidates once a second until one delivers enough frames, then
 // makes it the active protocol and the profile selection, so a save keeps it.
-static void rx_serial_find_protocol() {
+static packet_status_t rx_serial_find_protocol() {
   static uint32_t protocol_detect_time = 0;
   static uint32_t candidate_index = DETECT_CANDIDATE_COUNT;
 
@@ -214,7 +210,7 @@ static void rx_serial_find_protocol() {
 
     protocol_detect_time = time_millis();
     bind_safety = 0;
-    return;
+    return PACKET_NEEDS_MORE;
   }
 
   const rx_serial_candidate_t *candidate = &detect_candidates[candidate_index];
@@ -224,7 +220,7 @@ static void rx_serial_find_protocol() {
 
   if (status <= PACKET_NEEDS_MORE) {
     // no channels received, we are done here.
-    return;
+    return status;
   }
 
   // dsm does only 45 packets / second worst case, so ~40 is enough for the rc protocols.
@@ -234,15 +230,17 @@ static void rx_serial_find_protocol() {
   if (bind_safety < detect_frames) {
     flags.rx_mode = RXMODE_BIND;
     bind_safety++;
-  } else {
-    mutex_guard_t configuration(profile_mutex);
-    flags.rx_mode = RXMODE_NORMAL;
-    flags.rx_ready = 1;
-    profile.receiver.protocol = candidate->protocol;
-    profile.receiver.invert = candidate->invert;
-    state.rx_protocol = candidate->protocol;
-    quic_debugf("SERIAL RX: protocol %d invert %d found", candidate->protocol, candidate->invert);
+    return PACKET_DATA_RECEIVED;
   }
+
+  mutex_guard_t configuration(profile_mutex);
+  flags.rx_mode = RXMODE_NORMAL;
+  profile.receiver.protocol = candidate->protocol;
+  profile.receiver.invert = candidate->invert;
+  state.rx_protocol = candidate->protocol;
+  bind_safety = BIND_SAFETY_COUNTER;
+  quic_debugf("SERIAL RX: protocol %d invert %d found", candidate->protocol, candidate->invert);
+  return status;
 }
 
 void rx_serial_init() {
@@ -269,8 +267,7 @@ bool rx_serial_check() {
 
   const rx_protocol_t protocol = state.rx_protocol;
   if (protocol == RX_PROTOCOL_SERIAL_AUTO) {
-    rx_serial_find_protocol();
-    return false;
+    return rx_serial_find_protocol() == PACKET_CHANNELS_RECEIVED;
   }
 
   bool received = false;
@@ -289,7 +286,7 @@ bool rx_serial_check() {
     rx_serial_update_lqi(protocol, status);
     if (status == PACKET_NEEDS_MORE)
       break;
-    if (status == PACKET_ERROR)
+    if (status != PACKET_CHANNELS_RECEIVED)
       continue;
 
     if (bind_safety < BIND_SAFETY_COUNTER) {
@@ -297,9 +294,8 @@ bool rx_serial_check() {
       bind_safety++;
     } else {
       flags.rx_mode = RXMODE_NORMAL;
-      flags.rx_ready = 1;
+      received = true;
     }
-    received |= status == PACKET_CHANNELS_RECEIVED;
   }
 
   if (protocol == RX_PROTOCOL_MAVLINK)

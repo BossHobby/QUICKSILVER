@@ -121,7 +121,10 @@ packet_status_t rx_serial_process_dsm() {
 dsm_do_more:
   switch (parser_state) {
   case DSM_CHECK_PROTOCOL: {
-    if (!serial_read_bytes(&serial_rx, rx_data, 2)) {
+    if (serial_bytes_available(&serial_rx) < 2) {
+      return PACKET_NEEDS_MORE;
+    }
+    if (serial_read_bytes(&serial_rx, rx_data, 2) != 2) {
       return PACKET_NEEDS_MORE;
     }
     dsm_protocol = detect_protocol(rx_data[1]);
@@ -152,11 +155,14 @@ void rx_spektrum_bind() {
   if (profile.receiver.protocol != RX_PROTOCOL_DSM || !profile.receiver.bind.dsm.bind_request) {
     return;
   }
-  if (profile.serial.rx == SERIAL_PORT_INVALID) {
+  if (profile.serial.rx <= SERIAL_PORT_INVALID || profile.serial.rx >= SERIAL_PORT_MAX) {
     return;
   }
 
   const gpio_pins_t spectrum_bind_pin = target.serial_ports[profile.serial.rx].rx;
+  if (spectrum_bind_pin == PIN_NONE) {
+    return;
+  }
 
   gpio_config_t gpio_init = gpio_config_default();
   gpio_init.mode = GPIO_OUTPUT;

@@ -89,8 +89,8 @@ static void test_wing_angle_stick_commands_and_manual_handoff() {
   tick();
   TEST_ASSERT_FLOAT_WITHIN(0.0001f, 0.10f, pwm_values[1]);
   TEST_ASSERT_FLOAT_WITHIN(0.0001f, -0.40f, pwm_values[2]);
-  TEST_ASSERT_EQUAL_FLOAT(0, pid_get_ierror()->roll);
-  TEST_ASSERT_EQUAL_FLOAT(0, pid_get_ierror()->pitch);
+  TEST_ASSERT_EQUAL_FLOAT(0, state.pid_i_term.roll);
+  TEST_ASSERT_EQUAL_FLOAT(0, state.pid_i_term.pitch);
   state.rx_filtered = {};
   state.aux_active |= 1U << AUX_ACROMODE;
   tick(100);

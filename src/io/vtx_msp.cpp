@@ -80,7 +80,9 @@ void msp_vtx_send_config_reply(msp_t *msp, msp_magic_t magic) {
   ATOMIC_BLOCK_ALL {
     vtx_actual = ::vtx_actual;
   }
-  const uint16_t freq = vtx_frequency_from_channel(vtx_actual.band, vtx_actual.channel);
+  const uint16_t freq = (vtx_actual.band < VTX_BAND_MAX && vtx_actual.channel < VTX_CHANNEL_MAX)
+                            ? vtx_frequency_from_channel(vtx_actual.band, vtx_actual.channel)
+                            : 0;
   msp_vtx_config_t config = {
       .vtx_type = VTXDEV_MSP,
       .band = static_cast<uint8_t>(vtx_actual.band + 1),

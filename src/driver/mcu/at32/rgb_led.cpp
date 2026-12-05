@@ -9,6 +9,7 @@
 #include "driver/gpio.h"
 #include "driver/interrupt.h"
 #include "driver/timer.h"
+#include "util/util.h"
 
 #if defined(USE_RGB_LED)
 
@@ -34,10 +35,11 @@ void rgb_led_init() {
     return;
   }
 
-  rgb_timer_tag = target.dma[DMA_DEVICE_RGB].tag;
-  if (rgb_timer_tag == 0) {
+  if (target.dma[DMA_DEVICE_RGB].tag == 0 || target.dma[DMA_DEVICE_RGB].dma == DMA_STREAM_INVALID) {
+    rgb_timer_tag = 0;
     return;
   }
+  rgb_timer_tag = target.dma[DMA_DEVICE_RGB].tag;
 
   gpio_config_t gpio_init;
   gpio_init.mode = GPIO_ALTERNATE;
@@ -100,6 +102,8 @@ void rgb_led_set_value(uint32_t value, uint32_t count) {
   if (rgb_led_busy()) {
     return;
   }
+
+  count = MIN(count, (uint32_t)RGB_LED_MAX);
 
   uint32_t offset = 0;
   for (uint32_t i = 0; i < 20; i++) {
