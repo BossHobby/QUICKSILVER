@@ -426,26 +426,31 @@ void test_pid_proportional_control(void) {
 // Test integral accumulation
 void test_pid_integral_accumulation(void) {
   pid_setUp();
-  // Setup - use small error for predictable integral growth
+  flags.arm_state = 1;
+  flags.in_air = 1;
   state.error.roll = 0.1f;
-  
+
   // Enable only integral term
   profile.pid.pid_rates[0].kp.roll = 0.0f;
   profile.pid.pid_rates[0].kd.roll = 0.0f;
-  profile.pid.pid_rates[0].ki.roll = 1.0f;
+  profile.pid.pid_rates[0].ki.roll = 50.0f;
 
-  // Reset and initialize
   pid_init();
 
-  // Simulate multiple loops to build up integral
-  float expected_integral = 0.0f;
-  for (int i = 0; i < 10; i++) {
+  constexpr int steps = 20;
+  for (int i = 0; i < steps; i++) {
     pid_calc();
-    expected_integral += state.error.roll * state.looptime * profile.pid.pid_rates[0].ki.roll;
   }
 
-  // Verify integral accumulated correctly
-  TEST_ASSERT_FLOAT_WITHIN(0.001f, expected_integral, state.pidoutput.roll);
+  // Simpson's 1/3 rule over a step from 0 to steady error e accumulates
+  // (1/3 + 5/3 + 2 * (steps - 2)) * e * dt * (ki / 100) = 2 * (steps - 1) * e * dt * (ki / 100).
+  const float expected_integral = 2.0f * (steps - 1) * state.error.roll * state.looptime * (profile.pid.pid_rates[0].ki.roll / 100.0f);
+  TEST_ASSERT_TRUE(expected_integral > 0.0f);
+  TEST_ASSERT_FLOAT_WITHIN(1e-6f, expected_integral, state.pid_i_term.roll);
+  TEST_ASSERT_FLOAT_WITHIN(1e-6f, expected_integral, state.pidoutput.roll);
+
+  pid_reset_i();
+  TEST_ASSERT_EQUAL_FLOAT(0.0f, state.pid_i_term.roll);
 }
 
 // Test derivative calculation - gyro response

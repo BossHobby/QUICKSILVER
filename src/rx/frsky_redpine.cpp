@@ -36,15 +36,11 @@ void calibrate_channels();
 void set_address(uint8_t is_bind);
 uint8_t next_channel(uint8_t skip);
 
-static void redpine_set_rc_data() {
+static bool redpine_set_rc_data() {
   if (rx_spi_packet[REDPINE_CHANNEL_START] == 1 && rx_spi_packet[REDPINE_CHANNEL_START + 1] == 0) {
     // TODO: vtx command frame
-    return;
+    return false;
   }
-
-  // if we made it this far, data is ready
-  flags.rx_ready = 1;
-  flags.failsafe_signal_lost = 0;
 
   const uint16_t channels[4] = {
       static_cast<uint16_t>(((rx_spi_packet[REDPINE_CHANNEL_START + 1] << 8) & 0x700) | rx_spi_packet[REDPINE_CHANNEL_START]),
@@ -74,6 +70,7 @@ static void redpine_set_rc_data() {
   if (profile.receiver.lqi_source == RX_LQI_SOURCE_CHANNEL) {
     state.rx_rssi = 0.f;
   }
+  return true;
 }
 
 static uint8_t redpine_handle_packet() {
@@ -286,24 +283,17 @@ void rx_redpine_init() {
 }
 
 bool rx_redpine_check() {
-  bool channels_received = false;
-
   if (CoreDebug->DHCSR & CoreDebug_DHCSR_C_DEBUGEN_Msk) {
-    return channels_received;
+    return false;
   }
 
   if (protocol_state <= FRSKY_STATE_BIND_COMPLETE) {
     frsky_handle_bind();
-    return channels_received;
+    return false;
   }
 
-  if (redpine_handle_packet()) {
-    redpine_set_rc_data();
-    channels_received = true;
-  }
-
+  const bool channels_received = redpine_handle_packet() && redpine_set_rc_data();
   rx_lqi_update(LQI_FPS);
-
   return channels_received;
 }
 

@@ -132,10 +132,6 @@ static void frsky_d16_set_rc_data() {
     }
   }
 
-  // if we made it this far, data is ready
-  flags.rx_ready = 1;
-  flags.failsafe_signal_lost = 0;
-
   for (uint32_t channel = 0; channel < RX_CHANNEL_MAX; channel++) {
     const int32_t raw = constrain(channels[channel] + 64, 0, 2047);
     rx_channels[channel] = (uint16_t)(((uint32_t)raw * 65535) / 2047);
@@ -492,20 +488,18 @@ void rx_frsky_d16_init() {
 }
 
 bool rx_frsky_d16_check() {
-  bool channels_received = false;
-
   if (CoreDebug->DHCSR & CoreDebug_DHCSR_C_DEBUGEN_Msk) {
-    return channels_received;
+    return false;
   }
 
   if (protocol_state <= FRSKY_STATE_BIND_COMPLETE) {
     frsky_handle_bind();
-    return channels_received;
+    return false;
   }
 
-  if (frsky_d16_handle_packet()) {
+  const bool channels_received = frsky_d16_handle_packet() != 0;
+  if (channels_received) {
     frsky_d16_set_rc_data();
-    channels_received = true;
   }
 
   rx_lqi_update(LQI_FPS);

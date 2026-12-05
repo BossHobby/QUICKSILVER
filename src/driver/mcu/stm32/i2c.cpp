@@ -157,6 +157,7 @@ static void i2c_irq_handler(const i2c_ports_t port) {
       LL_I2C_GenerateStartCondition(def->channel);
     } else if (txn->status == TXN_DATA) {
       if (txn->offset == txn->size) {
+        LL_I2C_DisableIT_BUF(def->channel);
         LL_I2C_GenerateStopCondition(def->channel);
         txn->status = TXN_IDLE;
         i2c_notify_from_isr();
@@ -198,14 +199,18 @@ static void i2c_irq_handler(const i2c_ports_t port) {
 
 static void i2c_err_irq_handler(const i2c_ports_t port) {
 #if defined(STM32F4)
-  i2c_txn_t *txn = &i2c_dev[port].txn;
+  static constexpr uint32_t I2C_ERR_FLAGS = I2C_SR1_AF | I2C_SR1_ARLO | I2C_SR1_BERR | I2C_SR1_OVR;
   const i2c_port_def_t *def = &i2c_port_defs[port];
-  if (LL_I2C_IsActiveFlag_AF(def->channel)) {
-    LL_I2C_ClearFlag_AF(def->channel);
+  const uint32_t err = READ_REG(def->channel->SR1) & I2C_ERR_FLAGS;
+  if (!err)
+    return;
+
+  CLEAR_BIT(def->channel->SR1, err);
+  LL_I2C_DisableIT_BUF(def->channel);
+  if (!(err & I2C_SR1_ARLO))
     LL_I2C_GenerateStopCondition(def->channel);
-    txn->status = TXN_FAILED;
-    i2c_notify_from_isr();
-  }
+  i2c_dev[port].txn.status = TXN_FAILED;
+  i2c_notify_from_isr();
 #endif
 }
 

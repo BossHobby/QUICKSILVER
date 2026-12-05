@@ -47,7 +47,7 @@ static filter_t<> rover_rate_throttle_filter;
 
 motor_test_t motor_test = {
     .active = 0,
-    .value = {0.0f, 0.0f, 0.0f, 0.0f},
+    .value = {0.0f},
 };
 
 static rover_steer_mode_t rover_active_steer_mode() {
@@ -62,7 +62,7 @@ static rover_steer_mode_t rover_active_steer_mode() {
 
 static uint8_t rover_output_index_for_source(output_source_t source) {
   for (uint8_t i = 0; i < MIXER_RULE_MAX; i++) {
-    if (profile.mixer[i].source == source) {
+    if (profile.mixer[i].source == source && profile.mixer[i].weight != 0 && profile.mixer[i].output_index < MOTOR_PIN_MAX) {
       return profile.mixer[i].output_index;
     }
   }
@@ -272,7 +272,7 @@ static void rover_apply_outputs(float throttle, float steering) {
 static float rover_test_value(output_source_t source, float fallback) {
   const uint8_t index = rover_output_index_for_source(source);
   if (index < MOTOR_PIN_MAX) {
-    return motor_test.value[index];
+    return motor_test.value[index] == MOTOR_OFF ? 0.0f : motor_test.value[index];
   }
   return fallback;
 }
@@ -285,7 +285,7 @@ static void rover_update_throttle() {
   }
 
   const float rx_thr = state.rx_filtered.throttle;
-  const float deadband = profile.rover.center_deadband;
+  const float deadband = constrain(profile.rover.center_deadband, 0.0f, 0.45f);
 
   if (fabsf(rx_thr - 0.5f) < deadband) {
     state.throttle = 0.0f;
@@ -315,12 +315,14 @@ void pid_filter_update(bool reset) {
   }
   if (reset) {
     rover_dterm_dynamic_filter.init(profile.filter.dterm_dynamic_type, DTERM_DYNAMIC_FREQ_MAX, state.looptime_autodetect);
+    rover_rate_throttle_filter.init(FILTER_LP_PT1, ROVER_RATE_THROTTLE_FILTER_HZ, state.looptime_autodetect);
+  } else {
+    rover_rate_throttle_filter.coeff(FILTER_LP_PT1, ROVER_RATE_THROTTLE_FILTER_HZ, state.looptime_autodetect);
   }
 }
 
 void pid_init() {
   pid_filter_update(true);
-  rover_rate_throttle_filter.init(FILTER_LP_PT1, ROVER_RATE_THROTTLE_FILTER_HZ, state.looptime_autodetect);
   rover_last_gyro_yaw = state.gyro.yaw;
   rover_ierror_yaw = 0.0f;
   rover_last_error_yaw = 0.0f;
@@ -333,26 +335,27 @@ bool control_failsafe_active() {
 }
 
 HOT_CODE void control() {
+  control_failsafe_update();
+  control_update_arming();
+
   bool motortest_usb = false;
   if (flags.usb_active && motor_test.active) {
-    flags.arm_state = 1;
-    flags.on_ground = 0;
     flags.motortest_override = 1;
+    flags.controls_override = 0;
     motortest_usb = true;
   } else {
     flags.motortest_override = 0;
   }
 
-  control_failsafe_update();
   if (flags.controls_override) {
     state.rx_filtered = state.rx_override;
   }
 
-  control_update_arming();
   rover_update_throttle();
 
   if (flags.motortest_override) {
-    const float throttle = motortest_usb ? rover_test_value(OUTPUT_SOURCE_THROTTLE, MOTOR_OFF) : state.throttle;
+    flags.on_ground = 1;
+    const float throttle = motortest_usb ? rover_test_value(OUTPUT_SOURCE_THROTTLE, 0.0f) : state.throttle;
     const float steering = motortest_usb ? rover_test_value(OUTPUT_SOURCE_YAW, 0.0f) : 0.0f;
     rover_apply_outputs(throttle, steering);
   } else if (!flags.arm_state || control_failsafe_active()) {

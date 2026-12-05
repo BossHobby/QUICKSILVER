@@ -15,5 +15,6 @@ typedef enum {
 } __attribute__((__packed__)) stick_wizard_state_t;
 
 void stick_wizard_start(bool from_usb);
+void stick_wizard_save_update();
 
 void rx_apply_stick_scale();

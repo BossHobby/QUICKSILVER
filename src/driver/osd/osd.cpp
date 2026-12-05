@@ -1,5 +1,6 @@
 #include "driver/osd/osd.h"
 
+#include <math.h>
 #include <string.h>
 #include <strings.h>
 
@@ -632,28 +633,33 @@ void osd_write_int(int32_t val, uint8_t width) {
 }
 
 void osd_write_float(float val, uint8_t width, uint8_t precision) {
-  const bool is_negative = val < 0;
+  if (width == 0) {
+    return;
+  }
+  if (!isfinite(val)) {
+    val = 0.0f;
+  }
+  const float abs_val = fabsf(val);
 
-  // reserve one for the dot
-  uint8_t decimals = 1;
-
-  uint32_t value = val;
-  while (value) {
+  // Reserve columns for the decimal point, integer digits, and minus sign.
+  uint8_t reserved = val < 0.0f ? 2 : 1;
+  uint32_t value = (uint32_t)abs_val;
+  do {
     value /= 10;
-    decimals++;
-  }
-  if (is_negative) {
-    decimals++;
-  }
-  if (decimals > width) {
+    reserved++;
+  } while (value);
+  if (reserved > width) {
     precision = 0;
   } else {
-    precision = constrain(width - decimals, 0, precision);
+    precision = constrain(width - reserved, 0, precision);
   }
 
-  uint8_t buf[width];
+  uint8_t buf[32];
+  if (width > sizeof(buf)) {
+    width = sizeof(buf);
+  }
   uint8_t actual_width = 0;
-  value = val * (is_negative ? -1.0f : 1.0f) * ipow(10, precision);
+  value = (uint32_t)(abs_val * ipow(10, precision));
   for (uint8_t i = 0; i < precision; i++) {
     buf[width - i - 1] = '0' + (value % 10);
     value /= 10;
@@ -675,8 +681,8 @@ void osd_write_float(float val, uint8_t width, uint8_t precision) {
     }
   }
 
-  if (is_negative && actual_width < width - 1) {
-    buf[width - actual_width] = '-';
+  if (val < 0.0f && actual_width < width) {
+    buf[width - actual_width - 1] = '-';
   }
 
   osd_write_data(buf, width);

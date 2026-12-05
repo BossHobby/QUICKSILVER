@@ -31,6 +31,13 @@ static void handler(struct mg_connection *c, int ev, void *ev_data, void *fn_dat
     }
     break;
   }
+  case MG_EV_CLOSE: {
+    if (c == client) {
+      flags.usb_active = 0;
+      client = NULL;
+    }
+    break;
+  }
   default:
     break;
   }
@@ -61,8 +68,12 @@ void usb_serial_write(uint8_t *data, uint32_t len) {
   }
 
   uint32_t written = 0;
-  while (written < len) {
-    written += mg_ws_send(client, data, len, WEBSOCKET_OP_BINARY);
+  while (written < len && client != NULL && flags.usb_active) {
+    const int sent = mg_ws_send(client, data + written, len - written, WEBSOCKET_OP_BINARY);
+    if (sent <= 0) {
+      break;
+    }
+    written += (uint32_t)sent;
     usb_drv_update();
   }
 }

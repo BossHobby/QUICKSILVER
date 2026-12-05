@@ -1277,8 +1277,7 @@ void test_navigation_motor_loop_takeoff_from_a_slope() {
   double worst_iterm = 0;
   for (unsigned i = 0; i < 20000 && state.nav_state != NAV_STATE_TAKEOFF; i++) {
     flight.step();
-    const vec3_t *ierror = pid_get_ierror();
-    worst_iterm = fmax(worst_iterm, fmax(fabs(ierror->roll), fabs(ierror->pitch)));
+    worst_iterm = fmax(worst_iterm, fmax(fabs(state.pid_i_term.roll), fabs(state.pid_i_term.pitch)));
   }
   printf("%s: worst I-term before lift-off %.3f\n", flight.scenario.name, worst_iterm);
   flight.check(state.nav_state == NAV_STATE_TAKEOFF, "lifts off");

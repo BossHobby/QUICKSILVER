@@ -63,7 +63,9 @@ extern "C" __attribute__((__used__)) void system_check_for_bootloader() {
     // bootloader then takes through this firmware's vector table.
     SysTick->CTRL = 0;
 
-#ifdef STM32G4
+#if defined(STM32F4) || defined(STM32G4)
+    __HAL_RCC_SYSCFG_CLK_ENABLE();
+    __DSB();
     __HAL_SYSCFG_REMAPMEMORY_SYSTEMFLASH();
 #endif
 

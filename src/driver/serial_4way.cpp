@@ -1,8 +1,11 @@
+#include <FreeRTOS.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <task.h>
 
+#include "control/control.h"
 #include "core/debug.h"
 #include "core/profile.h"
 #include "driver/gpio.h"
@@ -65,20 +68,28 @@ static void device_set_disconnected() {
 }
 
 
-static uint8_t read_byte() {
-  uint8_t byte = 0;
-  while (usb_serial_read(&byte, 1) == 0)
-    ;
-  return byte;
+static bool read_byte(uint8_t *out) {
+  while (flags.usb_active) {
+    if (usb_serial_read(out, 1) != 0) {
+      return true;
+    }
+    vTaskDelay(1);
+  }
+  return false;
 }
 
-static uint8_t read_byte_crc(uint16_t *crc) {
-  uint8_t b = read_byte();
-  *crc = _crc_xmodem_update(*crc, b);
-  return b;
+static bool read_byte_crc(uint16_t *crc, uint8_t *out) {
+  if (!read_byte(out)) {
+    return false;
+  }
+  *crc = _crc_xmodem_update(*crc, *out);
+  return true;
 }
 
 static uint8_t connect_esc(gpio_pins_t pin, uint8_t *data) {
+  if (pin == PIN_NONE) {
+    return 0;
+  }
   for (uint8_t i = 0; i < 3; ++i) {
     if (!avr_bl_connect(pin, data)) {
       continue;
@@ -152,6 +163,11 @@ serial_esc4way_ack_t serial_4way_send(uint8_t cmd, uint16_t addr, const uint8_t 
 
   case ESC4WAY_INTERFACE_TEST_ALIVE: {
     if (device_is_connected()) {
+      if (ESC_PIN == PIN_NONE) {
+        ack_out = ESC4WAY_ACK_D_GENERAL_ERROR;
+        device_set_disconnected();
+        break;
+      }
       switch (device.mode) {
       case ESC4WAY_ATM_BLB:
       case ESC4WAY_SIL_BLB:
@@ -213,6 +229,10 @@ serial_esc4way_ack_t serial_4way_send(uint8_t cmd, uint16_t addr, const uint8_t 
 
     // Channel may change here
     device.selected_esc = input[0];
+    if (ESC_PIN == PIN_NONE) {
+      device_set_disconnected();
+      return ESC4WAY_ACK_I_INVALID_CHANNEL;
+    }
 
     bool reboot_esc = false;
     if (addr) {
@@ -261,6 +281,9 @@ serial_esc4way_ack_t serial_4way_send(uint8_t cmd, uint16_t addr, const uint8_t 
   }
 
   case ESC4WAY_DEVICE_PAGE_ERASE: {
+    if (ESC_PIN == PIN_NONE) {
+      return ESC4WAY_ACK_I_INVALID_CHANNEL;
+    }
     switch (device.mode) {
     case ESC4WAY_SIL_BLB:
     case ESC4WAY_ARM_BLB: {
@@ -287,6 +310,9 @@ serial_esc4way_ack_t serial_4way_send(uint8_t cmd, uint16_t addr, const uint8_t 
   }
 
   case ESC4WAY_DEVICE_READ: {
+    if (ESC_PIN == PIN_NONE) {
+      return ESC4WAY_ACK_I_INVALID_CHANNEL;
+    }
     const uint8_t size = input[0];
 
     switch (device.mode) {
@@ -308,6 +334,9 @@ serial_esc4way_ack_t serial_4way_send(uint8_t cmd, uint16_t addr, const uint8_t 
   }
 
   case ESC4WAY_DEVICE_READ_E_EPROM: {
+    if (ESC_PIN == PIN_NONE) {
+      return ESC4WAY_ACK_I_INVALID_CHANNEL;
+    }
     const uint8_t size = input[0];
 
     switch (device.mode) {
@@ -327,6 +356,9 @@ serial_esc4way_ack_t serial_4way_send(uint8_t cmd, uint16_t addr, const uint8_t 
   }
 
   case ESC4WAY_DEVICE_WRITE: {
+    if (ESC_PIN == PIN_NONE) {
+      return ESC4WAY_ACK_I_INVALID_CHANNEL;
+    }
     switch (device.mode) {
     case ESC4WAY_SIL_BLB:
     case ESC4WAY_ATM_BLB:
@@ -343,6 +375,9 @@ serial_esc4way_ack_t serial_4way_send(uint8_t cmd, uint16_t addr, const uint8_t 
   }
 
   case ESC4WAY_DEVICE_WRITE_E_EPROM: {
+    if (ESC_PIN == PIN_NONE) {
+      return ESC4WAY_ACK_I_INVALID_CHANNEL;
+    }
     ack_out = ESC4WAY_ACK_D_GENERAL_ERROR;
 
     switch (device.mode) {
@@ -363,6 +398,9 @@ serial_esc4way_ack_t serial_4way_send(uint8_t cmd, uint16_t addr, const uint8_t 
   }
 
   case ESC4WAY_DEVICE_VERIFY: {
+    if (ESC_PIN == PIN_NONE) {
+      return ESC4WAY_ACK_I_INVALID_CHANNEL;
+    }
     switch (device.mode) {
     case ESC4WAY_ARM_BLB: {
       switch (avr_bl_verify_flash(ESC_PIN, addr, input, input_size)) {
@@ -411,27 +449,56 @@ void serial_4way_process() {
   RX_LED_OFF;
   TX_LED_OFF;
 
-  while (1) {
+  while (flags.usb_active) {
     // restart looking for new sequence from host
-    uint8_t magic;
+    uint8_t magic = 0;
     do {
       RX_LED_ON;
       crc_in = 0;
-      magic = read_byte_crc(&crc_in);
+      if (!read_byte_crc(&crc_in, &magic)) {
+        RX_LED_OFF;
+        serial_4way_release();
+        free(buffer);
+        return;
+      }
       RX_LED_OFF;
     } while (magic != ESC4WAY_LOCAL_ESCAPE);
 
     RX_LED_ON;
 
-    const uint8_t cmd = read_byte_crc(&crc_in);
-    const uint16_t addr = (read_byte_crc(&crc_in) << 8) | (uint16_t)(read_byte_crc(&crc_in));
+    uint8_t cmd = 0;
+    uint8_t addr_hi = 0;
+    uint8_t addr_lo = 0;
+    uint8_t size = 0;
+    if (!read_byte_crc(&crc_in, &cmd) ||
+        !read_byte_crc(&crc_in, &addr_hi) ||
+        !read_byte_crc(&crc_in, &addr_lo) ||
+        !read_byte_crc(&crc_in, &size)) {
+      RX_LED_OFF;
+      serial_4way_release();
+      free(buffer);
+      return;
+    }
+    const uint16_t addr = ((uint16_t)addr_hi << 8) | (uint16_t)addr_lo;
 
-    const uint8_t size = read_byte_crc(&crc_in);
     for (uint16_t i = 0; i < (size == 0 ? 256 : size); i++) {
-      input_buffer[i] = read_byte_crc(&crc_in);
+      if (!read_byte_crc(&crc_in, &input_buffer[i])) {
+        RX_LED_OFF;
+        serial_4way_release();
+        free(buffer);
+        return;
+      }
     }
 
-    const uint16_t their_crc = (uint16_t)(read_byte() << 8) | (uint16_t)(read_byte());
+    uint8_t crc_hi = 0;
+    uint8_t crc_lo = 0;
+    if (!read_byte(&crc_hi) || !read_byte(&crc_lo)) {
+      RX_LED_OFF;
+      serial_4way_release();
+      free(buffer);
+      return;
+    }
+    const uint16_t their_crc = ((uint16_t)crc_hi << 8) | (uint16_t)crc_lo;
 
     memset(output_buffer, 0, 256);
 
@@ -472,10 +539,16 @@ void serial_4way_process() {
     RX_LED_OFF;
 
     if (cmd == ESC4WAY_INTERFACE_EXIT) {
+      if (ack_out != ESC4WAY_ACK_OK) {
+        serial_4way_release();
+      }
       free(buffer);
       return;
     }
-  };
+  }
+
+  serial_4way_release();
+  free(buffer);
 }
 
 #endif

@@ -16,7 +16,11 @@ void fmc_unlock() {
 }
 
 void fmc_erase() {
-  flash_block_erase((uint32_t)_config_flash);
+  if (flash_block_erase((uint32_t)_config_flash) != FLASH_OPERATE_DONE) {
+    fmc_lock();
+    __enable_irq();
+    failloop(FAILLOOP_FAULT);
+  }
 }
 
 flash_word_t fmc_read(uint32_t addr) {
@@ -44,6 +48,10 @@ void fmc_write_buf(uint32_t start, uint8_t *data, uint32_t size) {
   flash_word_t *ptr = (flash_word_t *)data;
   for (uint32_t i = 0; i < (size / FLASH_WORD_SIZE); i++) {
     const uint32_t addr = (uint32_t)FLASH_PTR(start + i * FLASH_WORD_SIZE);
-    flash_word_program(addr, ptr[i]);
+    if (flash_word_program(addr, ptr[i]) != FLASH_OPERATE_DONE) {
+      fmc_lock();
+      __enable_irq();
+      failloop(FAILLOOP_FAULT);
+    }
   }
 }

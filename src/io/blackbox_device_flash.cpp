@@ -132,7 +132,8 @@ bool blackbox_device_flash_update(TickType_t &wait) {
     }
 
     m25p16_read_addr(M25P16_READ_DATA_BYTES, 0x0, (uint8_t *)&blackbox_device_header, sizeof(blackbox_device_header_t));
-    if (blackbox_device_header.magic != BLACKBOX_HEADER_MAGIC) {
+    if (blackbox_device_header.magic != BLACKBOX_HEADER_MAGIC ||
+        blackbox_device_header.file_num > BLACKBOX_DEVICE_MAX_FILES) {
       blackbox_device_header.magic = BLACKBOX_HEADER_MAGIC;
       blackbox_device_header.file_num = 0;
 
@@ -215,6 +216,9 @@ bool blackbox_device_flash_write(const uint8_t *buffer, const uint16_t size) {
 }
 
 void blackbox_device_flash_read(const uint32_t file_index, const uint32_t offset, uint8_t *buffer, const uint32_t size) {
+  if (file_index >= blackbox_device_header.file_num || file_index >= BLACKBOX_DEVICE_MAX_FILES) {
+    return;
+  }
   const blackbox_device_file_t *file = &blackbox_device_header.files[file_index];
 
   uint32_t read = 0;

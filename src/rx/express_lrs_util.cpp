@@ -1,6 +1,7 @@
 #include "rx/express_lrs.h"
 
 #include "core/project.h"
+#include "driver/interrupt.h"
 
 #if defined(USE_RX_SPI_EXPRESS_LRS)
 
@@ -85,11 +86,13 @@ int32_t elrs_lpf_update(elrs_lpf_t *lpf, int32_t data) {
 }
 
 void elrs_lq_add() {
-  if (elrs_lq_current_is_set()) {
-    return;
+  ATOMIC_BLOCK(TIMER_PRIORITY) {
+    if (elrs_lq_current_is_set()) {
+      break;
+    }
+    lq.buffer[lq.byte] |= lq.mask;
+    lq.val += 1;
   }
-  lq.buffer[lq.byte] |= lq.mask;
-  lq.val += 1;
 }
 
 void elrs_lq_inc() {
@@ -130,24 +133,30 @@ bool elrs_lq_current_is_set() {
 }
 
 void elrs_lq_reset() {
-  lq.val = 0;
-  lq.byte = 0;
-  lq.count = 1;
-  lq.mask = (1 << 0);
+  ATOMIC_BLOCK(TIMER_PRIORITY) {
+    lq.val = 0;
+    lq.byte = 0;
+    lq.count = 1;
+    lq.mask = (1 << 0);
 
-  for (uint32_t i = 0; i < ELRS_LQ_SIZE; i++) {
-    lq.buffer[i] = 0;
+    for (uint32_t i = 0; i < ELRS_LQ_SIZE; i++) {
+      lq.buffer[i] = 0;
+    }
   }
 }
 
 void elrs_snr_mean_reset() {
-  snr_mean.acc = 0;
-  snr_mean.count = 0;
+  ATOMIC_BLOCK(TIMER_PRIORITY) {
+    snr_mean.acc = 0;
+    snr_mean.count = 0;
+  }
 }
 
 void elrs_snr_mean_add(const int8_t val) {
-  snr_mean.acc += val;
-  snr_mean.count++;
+  ATOMIC_BLOCK(TIMER_PRIORITY) {
+    snr_mean.acc += val;
+    snr_mean.count++;
+  }
 }
 
 int8_t elrs_snr_mean_get(const int8_t def) {

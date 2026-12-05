@@ -244,10 +244,10 @@ static void rx_update_roles() {
     }
     float value = (float)state.rx_channels[map->channel] / (float)AUX_VALUE_MAX * 2.0f - 1.0f;
     if (value < map->center) {
-      value = mapf(value, map->min, map->center, -1.0f, 0.0f);
+      value = map->center > map->min ? mapf(value, map->min, map->center, -1.0f, 0.0f) : 0.0f;
     } else {
-      value = mapf(value, map->center, map->max, 0.0f, 1.0f);
-  }
+      value = map->max > map->center ? mapf(value, map->center, map->max, 0.0f, 1.0f) : 0.0f;
+    }
     roles[i] = constrain(value, -1.0f, 1.0f);
   }
 
@@ -358,6 +358,8 @@ static TickType_t rx_service_deadline() {
   // CRSF also advances delayed baud changes and telemetry without RX bytes.
   if (protocol == RX_PROTOCOL_CRSF)
     return 1;
+  if (protocol == RX_PROTOCOL_MAVLINK)
+    return pdMS_TO_TICKS(200);
   return portMAX_DELAY;
 #endif
 }
@@ -383,14 +385,15 @@ HOT_CODE void rx_process() {
 #endif
 
   taskENTER_CRITICAL();
-  const bool frame_pending = rx_mailbox.pending;
-  if (frame_pending)
+  const bool have_frame = rx_mailbox.pending;
+  if (have_frame)
     memcpy(state.rx_channels, rx_mailbox.channels, sizeof(state.rx_channels));
   rx_mailbox.pending = false;
   taskEXIT_CRITICAL();
 
-  const bool valid_frame = frame_pending && !flags.failsafe_signal_lost;
+  const bool valid_frame = have_frame && !flags.failsafe_signal_lost;
   if (valid_frame) {
+    flags.rx_ready = 1;
     rx_apply_stick_scale();
     rx_update_roles();
 

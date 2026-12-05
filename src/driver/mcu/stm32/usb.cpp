@@ -1,15 +1,17 @@
 #include "driver/usb.h"
 
+#include <FreeRTOS.h>
+#include <string.h>
+#include <task.h>
+
+#include <usb.h>
+#include <usb_cdc.h>
+
 #include "control/control.h"
 #include "core/project.h"
 #include "driver/gpio.h"
 #include "driver/interrupt.h"
 #include "driver/time.h"
-
-#include <string.h>
-
-#include <usb.h>
-#include <usb_cdc.h>
 
 #define CDC_EP0_SIZE 0x08
 #define CDC_RXD_EP 0x02
@@ -41,6 +43,12 @@ struct cdc_config {
   struct usb_endpoint_descriptor data_eprx;
   struct usb_endpoint_descriptor data_eptx;
 } __attribute__((packed));
+
+typedef enum {
+  CDC_TX_IDLE,
+  CDC_TX_BUSY,
+  CDC_TX_ZLP,
+} cdc_tx_state_t;
 
 static const struct usb_device_descriptor device_desc = {
     .bLength = sizeof(struct usb_device_descriptor),
@@ -183,7 +191,12 @@ static usbd_device udev;
 static uint32_t ubuf[0x20];
 
 static volatile bool rx_stalled = false;
-static volatile bool tx_stalled = true;
+static volatile cdc_tx_state_t tx_state = CDC_TX_IDLE;
+
+static void cdc_reset_transfer_state() {
+  rx_stalled = false;
+  tx_state = CDC_TX_IDLE;
+}
 
 static usbd_respond cdc_getdesc(usbd_ctlreq *req, void **address, uint16_t *length) {
   const uint8_t dtype = req->wValue >> 8;
@@ -262,51 +275,35 @@ static void cdc_rxonly(usbd_device *dev, uint8_t event, uint8_t ep) {
 }
 
 static void cdc_kickoff_rx() {
-  if (!rx_stalled) {
-    return;
+  ATOMIC_BLOCK(USB_PRIORITY) {
+    if (rx_stalled) {
+      cdc_rxonly(&udev, 0, CDC_RXD_EP);
+    }
   }
-
-  interrupt_disable(USB_IRQ);
-  cdc_rxonly(&udev, 0, CDC_RXD_EP);
-  interrupt_enable(USB_IRQ, USB_PRIORITY);
 }
 
 static void cdc_txonly(usbd_device *dev, uint8_t event, uint8_t ep) {
-  static volatile bool did_zlp = false;
-
   static uint8_t buf[CDC_DATA_SZ];
   const uint32_t len = ring_buffer_read_multi(&usb_tx_buffer, buf, CDC_DATA_SZ);
 
   if (len) {
     usbd_ep_write(dev, ep, buf, len);
-    tx_stalled = false;
-
-    // transfers smaller than max size count as zlp
-    if (len == CDC_DATA_SZ) {
-      did_zlp = false;
-    } else {
-      did_zlp = true;
-    }
+    // A full packet needs a trailing ZLP if no further data follows; a short packet terminates the transfer.
+    tx_state = (len == CDC_DATA_SZ) ? CDC_TX_BUSY : CDC_TX_ZLP;
+  } else if (tx_state == CDC_TX_BUSY) {
+    usbd_ep_write(dev, ep, 0, 0);
+    tx_state = CDC_TX_ZLP;
   } else {
-    if (!did_zlp) {
-      // no zlp sent, flush now
-      usbd_ep_write(dev, ep, 0, 0);
-      tx_stalled = false;
-      did_zlp = true;
-    } else {
-      tx_stalled = true;
-    }
+    tx_state = CDC_TX_IDLE;
   }
 }
 
 static void cdc_kickoff_tx() {
-  if (!tx_stalled) {
-    return;
+  ATOMIC_BLOCK(USB_PRIORITY) {
+    if (tx_state == CDC_TX_IDLE) {
+      cdc_txonly(&udev, 0, CDC_TXD_EP);
+    }
   }
-
-  interrupt_disable(USB_IRQ);
-  cdc_txonly(&udev, 0, CDC_TXD_EP);
-  interrupt_enable(USB_IRQ, USB_PRIORITY);
 }
 
 static usbd_respond cdc_setconf(usbd_device *dev, uint8_t cfg) {
@@ -318,6 +315,7 @@ static usbd_respond cdc_setconf(usbd_device *dev, uint8_t cfg) {
     usbd_ep_deconfig(dev, CDC_RXD_EP);
     usbd_reg_endpoint(dev, CDC_RXD_EP, 0);
     usbd_reg_endpoint(dev, CDC_TXD_EP, 0);
+    cdc_reset_transfer_state();
     flags.usb_active = 0;
     return usbd_ack;
 
@@ -328,10 +326,12 @@ static usbd_respond cdc_setconf(usbd_device *dev, uint8_t cfg) {
     usbd_ep_config(dev, CDC_NTF_EP, USB_EPTYPE_INTERRUPT, CDC_NTF_SZ);
     usbd_reg_endpoint(dev, CDC_RXD_EP, cdc_rxonly);
     usbd_reg_endpoint(dev, CDC_TXD_EP, cdc_txonly);
+    cdc_reset_transfer_state();
     flags.usb_active = 1;
     return usbd_ack;
 
   default:
+    cdc_reset_transfer_state();
     flags.usb_active = 0;
     return usbd_fail;
   }
@@ -340,6 +340,7 @@ static usbd_respond cdc_setconf(usbd_device *dev, uint8_t cfg) {
 // Unplugging idles the bus, which the core reports as suspend. A reset
 // clears the configuration until the host sets it again.
 static void cdc_disconnect(usbd_device *dev, uint8_t event, uint8_t ep) {
+  cdc_reset_transfer_state();
   flags.usb_active = 0;
 }
 
@@ -369,6 +370,16 @@ void usb_drv_init() {
 #endif
 #endif
 
+#ifdef STM32H7
+  LL_PWR_EnableUSBVoltageDetector();
+  LL_PWR_DisableUSBReg();
+
+  const uint32_t usb_pwr_start = time_millis();
+  while (!LL_PWR_IsActiveFlag_USB() && (time_millis() - usb_pwr_start) < 200) {
+    time_delay_ms(1);
+  }
+#endif
+
   interrupt_enable(USB_IRQ, USB_PRIORITY);
 
   usbd_init(&udev, &usbd_hw, CDC_EP0_SIZE, ubuf, sizeof(ubuf));
@@ -381,15 +392,6 @@ void usb_drv_init() {
 
   usbd_enable(&udev, true);
   usbd_connect(&udev, true);
-
-#ifdef STM32H7
-  LL_PWR_EnableUSBVoltageDetector();
-  LL_PWR_DisableUSBReg();
-
-  while (!LL_PWR_IsActiveFlag_USB()) {
-    time_delay_ms(100);
-  }
-#endif
 }
 
 uint32_t usb_serial_read(uint8_t *data, uint32_t len) {
@@ -417,6 +419,8 @@ void usb_serial_write(uint8_t *data, uint32_t len) {
       last_progress = time_millis();
     } else if (time_millis() - last_progress > USB_WRITE_TIMEOUT_MS) {
       break;
+    } else {
+      taskYIELD();
     }
   }
 }

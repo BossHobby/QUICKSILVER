@@ -1,5 +1,6 @@
 #include "rx/rx_serial.h"
 
+#include <atomic>
 #include <stdbool.h>
 #include <stdlib.h>
 #include <string.h>
@@ -8,6 +9,7 @@
 #include "core/debug.h"
 #include "core/profile.h"
 #include "core/project.h"
+#include "core/tasks.h"
 #include "driver/serial.h"
 #include "driver/time.h"
 #include "io/gps.h"
@@ -91,6 +93,8 @@ static uint8_t msp_origin = 0;
 static crsf_baudrate_state_t baudrate_state = {0};
 static uint8_t crsf_telemetry_packet[CRSF_FRAME_SIZE_MAX];
 static uint8_t crsf_msp_payload[CRSF_MSP_PAYLOAD_SIZE_MAX];
+static std::atomic<bool> crsf_bind_pending{false};
+static_assert(std::atomic<bool>::is_always_lock_free);
 
 float rx_serial_crsf_expected_fps() {
   if (crsf_stats.uplink_fps != 0)
@@ -371,6 +375,8 @@ static packet_status_t rx_serial_crsf_process_frame(uint8_t frame_length) {
 
   case CRSF_FRAMETYPE_MSP_WRITE:
   case CRSF_FRAMETYPE_MSP_REQ: {
+    if (payload_length < CRSF_FRAME_ORIGIN_DEST_SIZE || rx_data[1] != CRSF_ADDRESS_FLIGHT_CONTROLLER)
+      break;
     msp_origin = rx_data[2];
     crsf_msp.device = profile.serial.smart_audio == profile.serial.rx ? MSP_DEVICE_VTX : MSP_DEVICE_RX;
     msp_process_telemetry(&crsf_msp, rx_data + 3, frame_length - 4);
@@ -629,18 +635,27 @@ packet_status_t rx_serial_process_crsf() {
   if (!rx_serial_crsf_update_baudrate(status))
     return status;
 
-  if (rx_serial_crsf_apply_pending_baudrate())
-    rx_serial_send_crsf_telemetry();
+  if (rx_serial_crsf_apply_pending_baudrate()) {
+    if (crsf_bind_pending.load(std::memory_order_relaxed)) {
+      const uint32_t bind_size = crsf_frame_bind(crsf_telemetry_packet);
+      if (rx_serial_crsf_queue_frame(crsf_telemetry_packet, bind_size))
+        crsf_bind_pending.store(false, std::memory_order_relaxed);
+    } else {
+      rx_serial_send_crsf_telemetry();
+    }
+  }
 
   return status;
 }
 
 bool rx_serial_crsf_bind() {
-  if (serial_rx.config.port == SERIAL_PORT_INVALID)
+  if (state.rx_protocol != RX_PROTOCOL_CRSF || serial_rx.config.port == SERIAL_PORT_INVALID)
     return false;
 
-  const uint32_t bind_size = crsf_frame_bind(crsf_telemetry_packet);
-  return rx_serial_crsf_queue_frame(crsf_telemetry_packet, bind_size);
+  crsf_bind_pending.store(true, std::memory_order_relaxed);
+  if (threads[THREAD_IO].handle != nullptr)
+    xTaskNotify(threads[THREAD_IO].handle, IO_WORK_RX, eSetBits);
+  return true;
 }
 
 #endif

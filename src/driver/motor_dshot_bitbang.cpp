@@ -45,7 +45,7 @@ void dshot_gpio_init_input(gpio_pins_t pin) {
   config.mode = GPIO_INPUT;
   config.output = GPIO_OPENDRAIN;
   config.drive = GPIO_DRIVE_HIGH;
-  config.pull = GPIO_NO_PULL;
+  config.pull = GPIO_UP_PULL;
   gpio_pin_init(pin, config);
 }
 
@@ -67,22 +67,20 @@ static void dshot_init_motor_pin(uint32_t index) {
   dshot_pins[index].set_mask = profile.motor.dshot_telemetry ? (pin_mask << 16) : pin_mask;
   dshot_pins[index].reset_mask = profile.motor.dshot_telemetry ? pin_mask : (pin_mask << 16);
 
-  for (uint8_t i = 0; i < DSHOT_MAX_PORT_COUNT; i++) {
-    if (dshot_gpio_ports[i].gpio == def->port || i == dshot_gpio_port_count) {
-      // we already got a matching port in our array
-      // or we reached the first empty spot
-      dshot_gpio_ports[i].gpio = def->port;
-      dshot_gpio_ports[i].set_mask |= dshot_pins[index].set_mask;
-      dshot_gpio_ports[i].reset_mask |= dshot_pins[index].reset_mask;
-
-      dshot_pins[index].dshot_port = i;
-
-      if (i + 1 > dshot_gpio_port_count) {
-        dshot_gpio_port_count = i + 1;
-      }
+  uint8_t port_index = 0;
+  for (; port_index < dshot_gpio_port_count; port_index++) {
+    if (dshot_gpio_ports[port_index].gpio == def->port)
       break;
-    }
   }
+  if (port_index == dshot_gpio_port_count) {
+    if (dshot_gpio_port_count >= DSHOT_MAX_PORT_COUNT)
+      failloop(FAILLOOP_DMA);
+    dshot_gpio_ports[port_index].gpio = def->port;
+    dshot_gpio_port_count++;
+  }
+  dshot_gpio_ports[port_index].set_mask |= dshot_pins[index].set_mask;
+  dshot_gpio_ports[port_index].reset_mask |= dshot_pins[index].reset_mask;
+  dshot_pins[index].dshot_port = port_index;
 }
 
 // Decodes the replies to the previous frame, then returns the pins to output.
@@ -144,6 +142,11 @@ bool dshot_frame_done() {
 
 void dshot_init_outputs(uint32_t mask) {
   dshot_gpio_port_count = 0;
+  for (uint32_t j = 0; j < DSHOT_MAX_PORT_COUNT; j++) {
+    dshot_gpio_ports[j].gpio = nullptr;
+    dshot_gpio_ports[j].set_mask = 0;
+    dshot_gpio_ports[j].reset_mask = 0;
+  }
   for (uint32_t i = 0; i < DSHOT_OUTPUT_MAX; i++) {
     if (mask & (1U << i))
       dshot_init_motor_pin(i);
@@ -153,7 +156,7 @@ void dshot_init_outputs(uint32_t mask) {
     dshot_gpio_port_t *port = &dshot_gpio_ports[j];
 
     port->timer_tag = target.dma[port->dma_device].tag;
-    if (port->timer_tag == 0) {
+    if (port->timer_tag == 0 || target.dma[port->dma_device].dma == DMA_STREAM_INVALID) {
       failloop(FAILLOOP_DMA);
     }
 

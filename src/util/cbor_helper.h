@@ -204,8 +204,13 @@ inline cbor_result_t cbor_decode_member(cbor_value_t *dec, E *value, cbor_result
   if (buf_equal_string(name, name_len, #member)) {                                  \
     cbor_container_t array;                                                         \
     CBOR_CHECK_ERROR(res = cbor_decode_array(dec, &array));                         \
-    for (uint32_t i = 0; i < MIN(size, cbor_decode_array_size(dec, &array)); i++) { \
+    const uint32_t array_size = cbor_decode_array_size(dec, &array);                \
+    const uint32_t limit = MIN((uint32_t)(size), array_size);                       \
+    for (uint32_t i = 0; i < limit; i++) {                                          \
       CBOR_CHECK_ERROR(res = cbor_decode_str(dec, &o->member[i]));                  \
+    }                                                                               \
+    for (uint32_t i = limit; i < array_size; i++) {                                 \
+      CBOR_CHECK_ERROR(res = cbor_decode_skip(dec));                                \
     }                                                                               \
     continue;                                                                       \
   }
@@ -214,8 +219,13 @@ inline cbor_result_t cbor_decode_member(cbor_value_t *dec, E *value, cbor_result
   if (buf_equal_string(name, name_len, #member)) {                                           \
     cbor_container_t array;                                                                  \
     CBOR_CHECK_ERROR(res = cbor_decode_array(dec, &array));                                  \
-    for (uint32_t i = 0; i < MIN(size, cbor_decode_array_size(dec, &array)); i++) {          \
+    const uint32_t array_size = cbor_decode_array_size(dec, &array);                         \
+    const uint32_t limit = MIN((uint32_t)(size), array_size);                                \
+    for (uint32_t i = 0; i < limit; i++) {                                                   \
       CBOR_CHECK_ERROR(res = cbor_decode_tstr_copy(dec, (uint8_t *)o->member[i], str_size)); \
+    }                                                                                        \
+    for (uint32_t i = limit; i < array_size; i++) {                                          \
+      CBOR_CHECK_ERROR(res = cbor_decode_skip(dec));                                         \
     }                                                                                        \
     continue;                                                                                \
   }

@@ -63,16 +63,13 @@ void pid_reset_i(uint8_t axis) {
   ierror.axis[axis] = 0.0f;
   last_error.axis[axis] = 0.0f;
   last_error2.axis[axis] = 0.0f;
+  state.pid_i_term.axis[axis] = 0.0f;
 }
 
 void pid_reset_i() {
   for (uint8_t axis = 0; axis < PID_SIZE; axis++) {
     pid_reset_i(axis);
   }
-}
-
-const vec3_t *pid_get_ierror() {
-  return &ierror;
 }
 
 void pid_rates_update() {

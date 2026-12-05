@@ -108,19 +108,20 @@ static void i2c_irq_handler(const i2c_ports_t port) {
       txn->data[i2c_rx_offset[port]++] = hw->data_cmd;
   }
 
-  // A NACK or lost arbitration flushes the FIFO; the controller still ends
-  // with STOP, which completes the transaction below.
+  // A NACK or lost arbitration flushes the FIFO; keep the raw abort flag set
+  // until STOP_DET completes the transaction as TXN_FAILED below.
   if (status & I2C_IC_INTR_STAT_R_TX_ABRT_BITS) {
-    (void)hw->clr_tx_abrt;
-    hw_clear_bits(&hw->intr_mask, I2C_IC_INTR_MASK_M_TX_EMPTY_BITS);
+    hw_clear_bits(&hw->intr_mask, I2C_IC_INTR_MASK_M_TX_ABRT_BITS | I2C_IC_INTR_MASK_M_TX_EMPTY_BITS);
   } else if (status & I2C_IC_INTR_STAT_R_TX_EMPTY_BITS) {
     i2c_fill_tx(txn, hw);
   }
 
   if (status & I2C_IC_INTR_STAT_R_STOP_DET_BITS) {
+    const uint32_t raw_status = hw->raw_intr_stat;
+    (void)hw->clr_tx_abrt;
     (void)hw->clr_stop_det;
     hw->intr_mask = 0;
-    txn->status = TXN_IDLE;
+    txn->status = (raw_status & I2C_IC_RAW_INTR_STAT_TX_ABRT_BITS) ? TXN_FAILED : TXN_IDLE;
     i2c_notify_from_isr();
   }
 }

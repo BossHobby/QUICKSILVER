@@ -18,6 +18,7 @@ typedef enum {
   FPORT_CHECK_MAGIC,
   FPORT_FRAME_LENGTH,
   FPORT_PAYLOAD,
+  FPORT_PAYLOAD_ESCAPE,
   FPORT_CHECK_CRC,
   FPORT_CHECK_END,
 } fport_parser_state_t;
@@ -120,9 +121,12 @@ sbus_do_more:
   return PACKET_ERROR;
 }
 
-static packet_status_t fport_handle_packet(uint8_t *packet) {
+static packet_status_t fport_handle_packet(uint8_t *packet, uint8_t length) {
   switch (packet[2]) {
   case 0x00:
+    if (length < 24) {
+      return PACKET_ERROR;
+    }
     return decode_sbus_channels(packet + 3);
 
   case 0x1:
@@ -161,34 +165,35 @@ fport_do_more:
       rx_data[0] = frame_length;
       goto fport_do_more;
     }
+    if (frame_length < 2 || (uint32_t)frame_length + 2 > RX_BUFF_SIZE) {
+      parser_state = FPORT_CHECK_MAGIC;
+      return PACKET_ERROR;
+    }
     parser_state = FPORT_PAYLOAD;
     rx_data[current_offset++] = frame_length;
     our_crc = frame_length;
     goto fport_do_more;
   }
-  case FPORT_PAYLOAD: {
+  case FPORT_PAYLOAD:
+  case FPORT_PAYLOAD_ESCAPE: {
     uint8_t data = 0;
     if (!serial_read_bytes(&serial_rx, &data, 1)) {
       return PACKET_NEEDS_MORE;
     }
 
-    static bool is_escape = false;
-    if (is_escape) {
+    if (parser_state == FPORT_PAYLOAD_ESCAPE) {
       // we are in the escape sequence
       // 0x5E + 0x20 == 0x7E
       // 0x5D + 0x20 == 0x7D
       data += 0x20;
-      is_escape = false;
     } else if (data == 0x7D) {
-      is_escape = true;
+      parser_state = FPORT_PAYLOAD_ESCAPE;
       goto fport_do_more;
     }
     rx_data[current_offset++] = data;
     our_crc += data;
 
-    if (current_offset >= frame_length + 2) {
-      parser_state = FPORT_CHECK_CRC;
-    }
+    parser_state = current_offset >= frame_length + 2 ? FPORT_CHECK_CRC : FPORT_PAYLOAD;
     goto fport_do_more;
   }
 
@@ -220,7 +225,7 @@ fport_do_more:
     if (magic != 0x7E) {
       return PACKET_ERROR;
     }
-    return fport_handle_packet(rx_data);
+    return fport_handle_packet(rx_data, frame_length);
   }
   }
 
@@ -240,35 +245,33 @@ static void rx_serial_send_fport_telemetry() {
       0x0211, // VFAS1, use for vbat_filtered
   };
 
+  const float raw_vbat = current_id == 0 ? state.vbat_compensated : state.vbat_filtered;
+  const uint16_t vbat = (uint16_t)constrain(raw_vbat * 100.0f, 0.0f, 65535.0f);
+
   uint8_t packet[FPORT_TELEMETRY_PACKET_SIZE];
   packet[0] = 0x08;
   packet[1] = 0x81;
   packet[2] = 0x10;
-  if (current_id == 0) {                        // vbat_compensated
-    packet[3] = telemetry_ids[current_id];      // 0x10;
-    packet[4] = telemetry_ids[current_id] >> 8; // 0x02;
-    packet[5] = (int)(state.vbat_compensated * 100);
-    packet[6] = (int)(state.vbat_compensated * 100) >> 8;
-    packet[7] = 0x00;
-    packet[8] = 0x00;
-  } else if (current_id == 1) {                 // vbat_filtered
-    packet[3] = telemetry_ids[current_id];      // x11;
-    packet[4] = telemetry_ids[current_id] >> 8; // 0x02;
-    packet[5] = (int)(state.vbat_filtered * 100);
-    packet[6] = (int)(state.vbat_filtered * 100) >> 8;
-    packet[7] = 0x00;
-    packet[8] = 0x00;
-  }
+  packet[3] = telemetry_ids[current_id] & 0xFF;
+  packet[4] = telemetry_ids[current_id] >> 8;
+  packet[5] = vbat & 0xFF;
+  packet[6] = vbat >> 8;
+  packet[7] = 0x00;
+  packet[8] = 0x00;
 
   uint16_t crc = 0;
   for (uint32_t i = 0; i < FPORT_TELEMETRY_PACKET_SIZE - 1; i++) {
     crc += packet[i];
   }
-  packet[9] = crc >> 8;
+  while (crc > 0xFF) {
+    crc = (crc & 0xFF) + (crc >> 8);
+  }
+  packet[9] = 0xFF - crc;
 
   if (!serial_write_bytes(&serial_rx, packet, FPORT_TELEMETRY_PACKET_SIZE))
     return;
 
+  current_id = (current_id + 1) % 2;
   fport_telemetry_allowed = false;
 }
 

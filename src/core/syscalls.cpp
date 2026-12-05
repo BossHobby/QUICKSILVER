@@ -1,5 +1,20 @@
 #include <sys/types.h>
 
+#include <FreeRTOS.h>
+#include <task.h>
+
+extern "C" void __malloc_lock(struct _reent *) {
+  if (xTaskGetSchedulerState() != taskSCHEDULER_NOT_STARTED) {
+    vTaskSuspendAll();
+  }
+}
+
+extern "C" void __malloc_unlock(struct _reent *) {
+  if (xTaskGetSchedulerState() != taskSCHEDULER_NOT_STARTED) {
+    xTaskResumeAll();
+  }
+}
+
 #ifndef SIMULATOR
 
 extern uint8_t _heap_start;

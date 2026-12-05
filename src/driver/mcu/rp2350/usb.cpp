@@ -1,5 +1,8 @@
 #include "driver/usb.h"
 
+#include <FreeRTOS.h>
+#include <task.h>
+
 #include <hardware/irq.h>
 #include <pico/unique_id.h>
 #include <tusb.h>
@@ -97,6 +100,10 @@ extern "C" const uint16_t *tud_descriptor_string_cb(uint8_t index, uint16_t lang
   return desc;
 }
 
+extern "C" void tud_mount_cb() {
+  flags.usb_active = 1;
+}
+
 extern "C" void tud_umount_cb() {
   flags.usb_active = 0;
 }
@@ -168,6 +175,8 @@ void usb_serial_write(uint8_t *data, uint32_t len) {
       last_progress = time_millis();
     } else if (time_millis() - last_progress > USB_WRITE_TIMEOUT_MS) {
       break;
+    } else {
+      taskYIELD();
     }
   }
 }

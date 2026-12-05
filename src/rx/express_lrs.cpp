@@ -7,13 +7,16 @@
 #include "control/control.h"
 #include "core/debug.h"
 #include "core/flash.h"
+#include "core/profile.h"
 #include "core/project.h"
 #include "driver/gpio.h"
+#include "driver/interrupt.h"
 #include "driver/time.h"
 #include "io/msp.h"
 #include "io/usb_configurator.h"
 #include "rx/crsf.h"
 #include "rx/rx_spi.h"
+#include "util/mutex.h"
 #include "util/util.h"
 
 #if defined(USE_RX_SPI_EXPRESS_LRS)
@@ -172,6 +175,8 @@ static bool elrs_hop() {
 }
 
 static bool elrs_tlm() {
+  static DMA_RAM uint8_t tx_spi_packet[RX_SPI_PACKET_SIZE];
+
   if (already_tlm || elrs_state == DISCONNECTED) {
     return false;
   }
@@ -181,18 +186,18 @@ static bool elrs_tlm() {
     return false;
   }
 
-  memset((uint8_t *)rx_spi_packet, 0, current_air_rate_config()->payload_len);
+  memset(tx_spi_packet, 0, current_air_rate_config()->payload_len);
 
-  rx_spi_packet[0] = TLM_PACKET;
+  tx_spi_packet[0] = TLM_PACKET;
   already_tlm = true;
 
   if (next_tlm_type == TELEMETRY_TYPE_LINK || !elrs_tlm_sender_active()) {
-    rx_spi_packet[1] = TELEMETRY_TYPE_LINK;
-    rx_spi_packet[2] = -rssi;                                                    // rssi
-    rx_spi_packet[3] = (has_model_match << 7);                                   // no diversity
-    rx_spi_packet[4] = uplink_lq | ((elrs_tlm_receiver_confirm() ? 1 : 0) << 7); // uplink_lq &&  msq confirm
-    rx_spi_packet[5] = elrs_snr_mean_get(-16);
-    rx_spi_packet[6] = 0;
+    tx_spi_packet[1] = TELEMETRY_TYPE_LINK;
+    tx_spi_packet[2] = -rssi;                                                    // rssi
+    tx_spi_packet[3] = (has_model_match << 7);                                   // no diversity
+    tx_spi_packet[4] = uplink_lq | ((elrs_tlm_receiver_confirm() ? 1 : 0) << 7); // uplink_lq &&  msq confirm
+    tx_spi_packet[5] = elrs_snr_mean_get(-16);
+    tx_spi_packet[6] = 0;
 
     next_tlm_type = TELEMETRY_TYPE_DATA;
     tlm_burst_count = 1;
@@ -203,15 +208,15 @@ static bool elrs_tlm() {
       next_tlm_type = TELEMETRY_TYPE_LINK;
     }
 
-    const uint8_t package_index = elrs_tlm_sender_current_payload((uint8_t *)rx_spi_packet + 2, 5);
-    rx_spi_packet[1] = (package_index << ELRS_TELEMETRY_SHIFT) + TELEMETRY_TYPE_DATA;
+    const uint8_t package_index = elrs_tlm_sender_current_payload(tx_spi_packet + 2, 5);
+    tx_spi_packet[1] = (package_index << ELRS_TELEMETRY_SHIFT) + TELEMETRY_TYPE_DATA;
   }
 
-  const uint16_t crc = elrs_crc_calc(rx_spi_packet, 7, crc_initializer);
-  rx_spi_packet[0] |= (crc >> 6) & 0xFC;
-  rx_spi_packet[7] = crc & 0xFF;
+  const uint16_t crc = elrs_crc_calc(tx_spi_packet, 7, crc_initializer);
+  tx_spi_packet[0] |= (crc >> 6) & 0xFC;
+  tx_spi_packet[7] = crc & 0xFF;
 
-  elrs_enter_tx(rx_spi_packet, current_air_rate_config()->payload_len);
+  elrs_enter_tx(tx_spi_packet, current_air_rate_config()->payload_len);
 
   return true;
 }
@@ -333,6 +338,9 @@ static void elrs_connection_lost(void) {
   fhss_reset();
   elrs_phase_reset(true);
 
+  if (next_rate >= ELRS_RATE_MAX) {
+    next_rate = ELRS_RATE_DEFAULT;
+  }
   elrs_set_rate(next_rate, fhss_get_sync_freq(), UID[5] & 0x01, elrs_get_uid_mac_seed(), crc_initializer);
   elrs_enter_rx(rx_spi_packet);
 }
@@ -370,9 +378,6 @@ static void elrs_connected(uint32_t now) {
 
   connected_millis = now;
 
-  flags.rx_ready = 1;
-  flags.failsafe_signal_lost = 0;
-
   flags.rx_mode = RXMODE_NORMAL;
 
   elrs_state = CONNECTED;
@@ -397,6 +402,9 @@ static void elrs_cycle_rf_mode(uint32_t now) {
   fhss_reset();
   elrs_phase_reset(true);
 
+  if (next_rate >= ELRS_RATE_MAX) {
+    next_rate = ELRS_RATE_DEFAULT;
+  }
   elrs_set_rate(next_rate, fhss_get_sync_freq(), UID[5] & 0x01, elrs_get_uid_mac_seed(), crc_initializer);
   elrs_enter_rx(rx_spi_packet);
 
@@ -425,6 +433,9 @@ static void elrs_enter_binding_mode() {
 
   next_rate = ERLS_RATE_BIND;
 
+  if (next_rate >= ELRS_RATE_MAX) {
+    next_rate = ELRS_RATE_DEFAULT;
+  }
   elrs_set_rate(next_rate, fhss_get_sync_freq(), UID[5] & 0x01, elrs_get_uid_mac_seed(), crc_initializer);
   elrs_enter_rx(rx_spi_packet);
 }
@@ -584,6 +595,13 @@ static bool elrs_unpack_switches_wide(const volatile uint8_t *packet) {
 static void elrs_msp_send(msp_magic_t magic, uint8_t direction, uint16_t code, const uint8_t *data, uint16_t len) {
   msp_last_cmd = code;
 
+  if (len > sizeof(msp_tx_buffer)) {
+    msp_tx_len = 0;
+    msp_is_error = true;
+    msp_new_data = true;
+    return;
+  }
+
   if (len > 0 && data) {
     memcpy(msp_tx_buffer, data, len);
   }
@@ -594,6 +612,9 @@ static void elrs_msp_send(msp_magic_t magic, uint8_t direction, uint16_t code, c
 }
 
 static void elrs_msp_process(uint8_t *buf, uint32_t len) {
+  if (len < 1 || len + 2 > sizeof(msp_buffer)) {
+    return;
+  }
   static uint8_t msp_rx_buffer[MSP_BUFFER_SIZE];
   static msp_t msp = {
       .buffer = msp_rx_buffer,
@@ -603,19 +624,26 @@ static void elrs_msp_process(uint8_t *buf, uint32_t len) {
       .device = MSP_DEVICE_SPI_RX,
   };
 
-  if (buf[7] == MSP_SET_RX_CONFIG && buf[8] == MSP_ELRS_MODEL_ID) {
-    profile.receiver.bind.elrs.model_id = buf[9] ^ 0xFF;
+  if (len >= 8 && buf[7] == MSP_SET_RX_CONFIG && buf[8] == MSP_ELRS_MODEL_ID) {
+    if (!flags.arm_state && !flags.in_air) {
+      mutex_guard_t configuration(profile_mutex);
+      if (!flags.arm_state && !flags.in_air)
+        profile.receiver.bind.elrs.model_id = buf[9] ^ 0xFF;
+    }
     return;
   }
 
   switch (buf[2]) {
   case CRSF_FRAMETYPE_DEVICE_PING:
-    tlm_device_info_destination = len > 4 ? buf[4] : CRSF_ADDRESS_RADIO_TRANSMITTER;
+    tlm_device_info_destination = len >= 3 ? buf[4] : CRSF_ADDRESS_RADIO_TRANSMITTER;
     tlm_device_info_pending = true;
     break;
 
   case CRSF_FRAMETYPE_MSP_WRITE:
   case CRSF_FRAMETYPE_MSP_REQ:
+    if (len < 4 || buf[3] != CRSF_ADDRESS_FLIGHT_CONTROLLER) {
+      break;
+    }
     msp_origin = buf[4];
     msp_process_telemetry(&msp, buf + 5, len - 3);
     break;
@@ -654,9 +682,14 @@ static bool elrs_process_packet() {
       break;
     }
 
+    const uint8_t rate = (rx_spi_packet[3] & 0b11110000) >> 4;
+    if (rate >= ELRS_RATE_MAX) {
+      break;
+    }
+
     sync_packet_millis = time_ms;
 
-    next_rate = ((rx_spi_packet[3] & 0b11110000) >> 4);
+    next_rate = rate;
 
     // Switch mode can only change when disconnected, and happens on the main thread
     if (elrs_state == DISCONNECTED) {
@@ -751,7 +784,7 @@ static bool elrs_process_packet() {
     rx_lqi_got_packet();
   }
 
-  return channels_received;
+  return channels_received && elrs_state == CONNECTED;
 }
 
 // this is 180 out of phase with the other callback, occurs mid-packet reception

@@ -34,6 +34,7 @@ static uint32_t ring_buffer_write_chunk(ring_buffer_t *c, const uint8_t *data, u
   }
   
   memcpy(&c->buffer[c->head], data, to_write);
+  MEMORY_BARRIER();
   c->head = (c->head + to_write) % c->size;
   return to_write;
 }
@@ -53,6 +54,7 @@ static uint32_t ring_buffer_read_chunk(ring_buffer_t *c, uint8_t *data, uint32_t
   }
   
   memcpy(data, &c->buffer[c->tail], to_read);
+  MEMORY_BARRIER();
   c->tail = (c->tail + to_read) % c->size;
   return to_read;
 }
@@ -133,6 +135,7 @@ uint8_t ring_buffer_read(ring_buffer_t *c, uint8_t *data) {
   if (c->head == c->tail)
     return 0;
 
+  MEMORY_BARRIER();
   *data = c->buffer[c->tail];
   
   // Memory barrier to ensure read completes before updating tail

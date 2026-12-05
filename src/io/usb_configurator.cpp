@@ -21,6 +21,7 @@
 #include "io/msp.h"
 #include "io/quic_crsf.h"
 #include "io/quic.h"
+#include "rx/stick_wizard.h"
 #include "util/crc.h"
 #include "util/ring_buffer.h"
 #include "util/util.h"
@@ -141,6 +142,13 @@ void usb_serial_passthrough(serial_ports_t port, uint32_t baudrate, uint8_t stop
   config.half_duplex = half_duplex;
   config.half_duplex_pp = false;
 
+  // Passthrough runs until reset; suspend other UART-owning workers while
+  // holding configuration ownership so neither RX/GPS autodetect nor OSD can
+  // reclaim the port.
+  if (threads[THREAD_IO].handle != nullptr)
+    vTaskSuspend(threads[THREAD_IO].handle);
+  if (threads[THREAD_OSD].handle != nullptr)
+    vTaskSuspend(threads[THREAD_OSD].handle);
   serial_init(&serial, config);
 
   uint8_t *data = buffer + 2 * 512;
@@ -162,7 +170,7 @@ void usb_serial_passthrough(serial_ports_t port, uint32_t baudrate, uint8_t stop
       usb_serial_write(data, size);
       idle = false;
     }
-    // Passthrough runs in the USB task; let IO and OSD run while idle.
+    // Passthrough runs in the USB task; let other tasks run while idle.
     if (idle)
       vTaskDelay(1);
   }
@@ -191,17 +199,18 @@ void usb_configurator(bool fault_mode) {
     return;
   }
 
+  uint8_t first_byte = 0;
+  if (usb_serial_read(&first_byte, 1) != 1) {
+    return;
+  }
+
   uint32_t buffer_size = 1;
 
   uint8_t *buffer = (uint8_t *)malloc(BUFFER_SIZE);
   if (buffer == NULL) {
     return;
   }
-
-  if (usb_serial_read(buffer, 1) != 1) {
-    free(buffer);
-    return;
-  }
+  buffer[0] = first_byte;
 
   switch (buffer[0]) {
   case USB_MAGIC_REBOOT:
@@ -273,6 +282,7 @@ void usb_configurator_thread(void *) {
     usb_configurator();
     quic_crsf_update();
     mission_save_update();
+    stick_wizard_save_update();
 #ifdef VEHICLE_WING
     wing_save_update();
 #endif

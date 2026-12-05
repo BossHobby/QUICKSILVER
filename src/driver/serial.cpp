@@ -51,17 +51,17 @@ void serial_tx_notify_from_isr(serial_port_t *serial) {
 }
 
 bool serial_is_soft(serial_ports_t port) {
-  if (port < SERIAL_PORT_MAX) {
-    return false;
-  }
-  return true;
+  return port > SERIAL_SOFT_START && port < SERIAL_SOFT_MAX;
 }
 
 const target_serial_port_t *serial_get_dev(const serial_ports_t port) {
   if (serial_is_soft(port)) {
     return &target.serial_soft_ports[port - SERIAL_SOFT_START];
   }
-  return &target.serial_ports[port];
+  if (port > SERIAL_PORT_INVALID && port < SERIAL_PORT_MAX) {
+    return &target.serial_ports[port];
+  }
+  return NULL;
 }
 
 static const gpio_af_t *serial_hard_find_af(gpio_pins_t pin, serial_ports_t port) {
@@ -92,7 +92,8 @@ static bool serial_hard_pin_init(serial_port_t *serial, serial_port_config_t con
       gpio_init.pull = GPIO_UP_PULL;
     }
 
-    const gpio_af_t *tx_af = serial_hard_find_af(dev->tx, port);
+    const gpio_pins_t pin = (dev->tx != PIN_NONE) ? dev->tx : dev->rx;
+    const gpio_af_t *tx_af = (pin != PIN_NONE) ? serial_hard_find_af(pin, port) : NULL;
     if (tx_af == NULL) {
       return false;
     }
@@ -101,24 +102,28 @@ static bool serial_hard_pin_init(serial_port_t *serial, serial_port_config_t con
       swap = true;
     }
 
-    gpio_pin_init_af(dev->tx, gpio_init, tx_af->af);
+    gpio_pin_init_af(pin, gpio_init, tx_af->af);
   } else {
     gpio_init.output = GPIO_PUSHPULL;
     gpio_init.pull = GPIO_NO_PULL;
 
-    const gpio_af_t *rx_af = serial_hard_find_af(dev->rx, port);
-    const gpio_af_t *tx_af = serial_hard_find_af(dev->tx, port);
-    if (tx_af == NULL || rx_af == NULL) {
+    const gpio_af_t *rx_af = (dev->rx != PIN_NONE) ? serial_hard_find_af(dev->rx, port) : NULL;
+    const gpio_af_t *tx_af = (dev->tx != PIN_NONE) ? serial_hard_find_af(dev->tx, port) : NULL;
+    if ((dev->rx != PIN_NONE && rx_af == NULL) || (dev->tx != PIN_NONE && tx_af == NULL) || (rx_af == NULL && tx_af == NULL)) {
       return false;
     }
 
-    if (SERIAL_TAG_PIN(rx_af->tag) == RES_SERIAL_TX &&
-        SERIAL_TAG_PIN(tx_af->tag) == RES_SERIAL_RX) {
+    if ((rx_af && SERIAL_TAG_PIN(rx_af->tag) == RES_SERIAL_TX) ||
+        (tx_af && SERIAL_TAG_PIN(tx_af->tag) == RES_SERIAL_RX)) {
       swap = true;
     }
 
-    gpio_pin_init_af(dev->rx, gpio_init, rx_af->af);
-    gpio_pin_init_af(dev->tx, gpio_init, tx_af->af);
+    if (rx_af) {
+      gpio_pin_init_af(dev->rx, gpio_init, rx_af->af);
+    }
+    if (tx_af) {
+      gpio_pin_init_af(dev->tx, gpio_init, tx_af->af);
+    }
   }
 
   return swap;
@@ -145,6 +150,7 @@ void serial_init(serial_port_t *serial, serial_port_config_t config) {
   serial_ports[serial_port_slot(port)] = serial;
 
   serial->rx_error_count = 0;
+  serial->tx_done = true;
   ring_buffer_clear(serial->rx_buffer);
   ring_buffer_clear(serial->tx_buffer);
 

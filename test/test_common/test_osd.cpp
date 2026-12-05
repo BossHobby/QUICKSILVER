@@ -577,6 +577,12 @@ void test_osd_element_options_and_units() {
   show(OSD_ALTITUDE, 0);
   render_rx_link_row(row, 8);
   TEST_ASSERT_EQUAL_STRING("\x7f 12.3\x0c", row);
+  state.altitude = -1.5f;
+  render_rx_link_row(row, 8);
+  TEST_ASSERT_EQUAL_STRING("\x7f -1.5\x0c", row);
+  state.altitude = -12.5f;
+  render_rx_link_row(row, 8);
+  TEST_ASSERT_EQUAL_STRING("\x7f-12.5\x0c", row);
   // Past a kilometer the larger unit takes over.
   state.altitude = 2000.0f;
   render_rx_link_row(row, 8);

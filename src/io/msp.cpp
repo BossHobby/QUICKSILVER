@@ -724,11 +724,18 @@ static void msp_process_serial_cmd(msp_t *msp, msp_magic_t magic, uint16_t cmd, 
     break;
   }
   case MSP_SET_MOTOR: {
-    uint16_t *values = (uint16_t *)(payload);
+    if (size < MSP_MOTOR_COUNT * sizeof(uint16_t)) {
+      msp_send_error(msp, magic, cmd);
+      break;
+    }
 
     motor_test.active = 0;
     for (uint8_t i = 0; i < MOTOR_PIN_MAX; i++) {
-      const uint16_t val = i < MSP_MOTOR_COUNT ? constrain(values[i], 1000, 2000) : 1000;
+      uint16_t val = 1000;
+      if (i < MSP_MOTOR_COUNT) {
+        const uint16_t raw = ((uint16_t)payload[i * 2 + 1] << 8) | payload[i * 2];
+        val = constrain(raw, 1000, 2000);
+      }
       if (val == 1000) {
         motor_test.value[i] = MOTOR_OFF;
       } else {
@@ -887,6 +894,11 @@ static void msp_process_serial_cmd(msp_t *msp, msp_magic_t magic, uint16_t cmd, 
   }
 
   case MSP_SET_VTX_CONFIG: {
+    if (size < 2) {
+      msp_send_error(msp, magic, cmd);
+      break;
+    }
+
     struct {
       vtx_band_t *band;
       vtx_channel_t *channel;
@@ -909,23 +921,26 @@ static void msp_process_serial_cmd(msp_t *msp, msp_magic_t magic, uint16_t cmd, 
       target.power_table = &profile.vtx.power_table;
     }
 
-    const uint16_t freq = (payload[1] << 8) | payload[0];
-    const int32_t channel_index = freq < unsigned(VTX_BAND_MAX) * unsigned(VTX_CHANNEL_MAX) ? freq : vtx_find_frequency_index(freq);
+    const uint16_t freq = ((uint16_t)payload[1] << 8) | payload[0];
+    const int32_t channel_index = freq < unsigned(VTX_BAND_MAX) * unsigned(VTX_CHANNEL_MAX) ? (int32_t)freq : vtx_find_frequency_index(freq);
     // RX and DisplayPort may report VTX status concurrently. Publish only
     // fields present in this packet, with no transport call inside the block.
     ATOMIC_BLOCK_ALL {
-      *target.band = static_cast<vtx_band_t>(channel_index / VTX_CHANNEL_MAX);
-      *target.channel = static_cast<vtx_channel_t>(channel_index % VTX_CHANNEL_MAX);
-      if (size >= 4) {
-        *target.power_level = static_cast<vtx_power_level_t>(MAX(payload[2], 1) - 1);
-        *target.pit_mode = static_cast<vtx_pit_mode_t>(payload[3]);
+      if (channel_index >= 0 && channel_index < (int32_t)(unsigned(VTX_BAND_MAX) * unsigned(VTX_CHANNEL_MAX))) {
+        *target.band = static_cast<vtx_band_t>(channel_index / VTX_CHANNEL_MAX);
+        *target.channel = static_cast<vtx_channel_t>(channel_index % VTX_CHANNEL_MAX);
       }
-      if (size >= 11) {
+      if (size >= 4) {
+        const uint8_t level_idx = MIN((uint8_t)(MAX(payload[2], (uint8_t)1) - 1), (uint8_t)(VTX_POWER_LEVEL_MAX - 1));
+        *target.power_level = static_cast<vtx_power_level_t>(level_idx);
+        *target.pit_mode = payload[3] ? VTX_PIT_MODE_ON : VTX_PIT_MODE_OFF;
+      }
+      if (size >= 11 && payload[7] >= 1 && payload[7] <= VTX_BAND_MAX && payload[8] >= 1 && payload[8] <= VTX_CHANNEL_MAX) {
         *target.band = static_cast<vtx_band_t>(payload[7] - 1);
         *target.channel = static_cast<vtx_channel_t>(payload[8] - 1);
       }
       if (size >= 15) {
-        target.power_table->levels = payload[13];
+        target.power_table->levels = MIN(payload[13], (uint8_t)VTX_POWER_LEVEL_MAX);
         if (payload[14]) {
           for (uint32_t i = 0; i < VTX_POWER_LEVEL_MAX; i++) {
             target.power_table->values[i] = 0;
@@ -941,6 +956,10 @@ static void msp_process_serial_cmd(msp_t *msp, msp_magic_t magic, uint16_t cmd, 
   }
 
   case MSP_VTXTABLE_BAND: {
+    if (size < 1) {
+      msp_send_error(msp, magic, cmd);
+      break;
+    }
     const uint8_t band = payload[0];
     if (band <= 0 || band > VTX_BAND_MAX) {
       msp_send_error(msp, magic, cmd);
@@ -971,24 +990,35 @@ static void msp_process_serial_cmd(msp_t *msp, msp_magic_t magic, uint16_t cmd, 
   }
 
   case MSP_SET_VTXTABLE_BAND: {
-    uint8_t offset = 0;
-    const uint8_t band = payload[offset++];
-    if (band <= 0 || band > VTX_BAND_MAX) {
+    if (size < 5) {
+      msp_send_error(msp, magic, cmd);
+      break;
+    }
+    const uint8_t band = payload[0];
+    const uint8_t label_len = payload[1];
+    if (band <= 0 || band > VTX_BAND_MAX || size < (uint32_t)(5 + label_len)) {
       msp_send_error(msp, magic, cmd);
       break;
     }
 
-    const uint8_t label_len = payload[offset++];
-    for (uint8_t i = 0; i < 8; i++) {
-      msp_vtx_band_labels[band - 1][i] = i >= label_len ? 0 : payload[offset++];
+    uint32_t offset = 2 + label_len;
+    const uint8_t letter = payload[offset++];
+    const uint8_t is_factory = payload[offset++];
+    const uint8_t count = payload[offset++];
+    if (count > VTX_CHANNEL_MAX || size < offset + (uint32_t)count * 2) {
+      msp_send_error(msp, magic, cmd);
+      break;
     }
 
-    msp_vtx_band_letters[band - 1] = payload[offset++];
-    msp_vtx_band_is_factory[band - 1] = payload[offset++];
+    for (uint8_t i = 0; i < 8; i++) {
+      msp_vtx_band_labels[band - 1][i] = i >= label_len ? 0 : payload[2 + i];
+    }
 
-    const uint8_t count = payload[offset++];
+    msp_vtx_band_letters[band - 1] = letter;
+    msp_vtx_band_is_factory[band - 1] = is_factory;
+
     for (uint32_t i = 0; i < count; i++) {
-      msp_vtx_frequency_table[band - 1][i] = (payload[offset + 1] << 8) | payload[offset];
+      msp_vtx_frequency_table[band - 1][i] = ((uint16_t)payload[offset + 1] << 8) | payload[offset];
       offset += 2;
     }
 
@@ -997,12 +1027,17 @@ static void msp_process_serial_cmd(msp_t *msp, msp_magic_t magic, uint16_t cmd, 
   }
 
   case MSP_VTXTABLE_POWERLEVEL: {
+    if (size < 1) {
+      msp_send_error(msp, magic, cmd);
+      break;
+    }
     vtx_power_table_t power_table;
     ATOMIC_BLOCK_ALL {
       power_table = vtx_actual.power_table;
     }
     const uint8_t level = payload[0];
-    if (level <= 0 || level > power_table.levels) {
+    const uint8_t max_levels = MIN(power_table.levels, (uint8_t)VTX_POWER_LEVEL_MAX);
+    if (level <= 0 || level > max_levels) {
       msp_send_error(msp, magic, cmd);
       break;
     }
@@ -1021,29 +1056,32 @@ static void msp_process_serial_cmd(msp_t *msp, msp_magic_t magic, uint16_t cmd, 
   }
 
   case MSP_SET_VTXTABLE_POWERLEVEL: {
+    if (size < 4) {
+      msp_send_error(msp, magic, cmd);
+      break;
+    }
     const uint8_t level = payload[0];
-    if (level <= 0 || level > VTX_POWER_LEVEL_MAX) {
+    const uint8_t label_len = payload[3];
+    if (level <= 0 || level > VTX_POWER_LEVEL_MAX || size < (uint32_t)(4 + label_len)) {
       msp_send_error(msp, magic, cmd);
       break;
     }
 
     if (msp->device == MSP_DEVICE_VTX) {
       ATOMIC_BLOCK_ALL {
-        vtx_actual.power_table.values[level - 1] = payload[2] << 8 | payload[1];
-        const uint8_t label_len = payload[3];
+        vtx_actual.power_table.values[level - 1] = ((uint16_t)payload[2] << 8) | payload[1];
         for (uint8_t i = 0; i < VTX_POWER_LABEL_LEN; i++) {
           vtx_actual.power_table.labels[level - 1][i] = i >= label_len ? 0 : payload[4 + i];
         }
-        vtx_actual.power_table.levels = MAX(level, vtx_actual.power_table.levels);
+        vtx_actual.power_table.levels = MIN((uint8_t)MAX(level, vtx_actual.power_table.levels), (uint8_t)VTX_POWER_LEVEL_MAX);
       }
 
       msp_send_reply(msp, magic, cmd, NULL, 0);
       break;
     }
 
-    profile.vtx.power_table.values[level - 1] = payload[2] << 8 | payload[1];
+    profile.vtx.power_table.values[level - 1] = ((uint16_t)payload[2] << 8) | payload[1];
 
-    const uint8_t label_len = payload[3];
     for (uint8_t i = 0; i < VTX_POWER_LABEL_LEN; i++) {
       profile.vtx.power_table.labels[level - 1][i] = i >= label_len ? 0 : payload[4 + i];
     }
@@ -1072,10 +1110,11 @@ static void msp_process_serial_cmd(msp_t *msp, msp_magic_t magic, uint16_t cmd, 
       break;
     }
 
-    msp_send_reply(msp, magic, cmd, payload, 1);
+    const uint8_t reboot_mode = size >= 1 ? payload[0] : MSP_REBOOT_FIRMWARE;
+    msp_send_reply(msp, magic, cmd, &reboot_mode, 1);
     time_delay_ms(100);
 
-    switch (payload[0]) {
+    switch (reboot_mode) {
     case MSP_REBOOT_FIRMWARE:
       system_reset();
       break;
@@ -1124,6 +1163,10 @@ msp_status_t msp_process_serial(msp_t *msp, uint8_t data, bool fault_mode) {
     const uint8_t size = msp->buffer[3];
     const uint8_t cmd = msp->buffer[4];
 
+    if (static_cast<uint32_t>(MSP_HEADER_LEN + size + 1) > msp->buffer_size) {
+      msp->buffer_offset = 0;
+      return MSP_ERROR;
+    }
     if (msp->buffer_offset < static_cast<uint32_t>(MSP_HEADER_LEN + size + 1)) {
       return MSP_EOF;
     }
@@ -1152,6 +1195,10 @@ msp_status_t msp_process_serial(msp_t *msp, uint8_t data, bool fault_mode) {
     const uint16_t cmd = (msp->buffer[5] << 8) | msp->buffer[4];
     const uint16_t size = (msp->buffer[7] << 8) | msp->buffer[6];
 
+    if (static_cast<uint32_t>(MSP2_HEADER_LEN + size + 1) > msp->buffer_size) {
+      msp->buffer_offset = 0;
+      return MSP_ERROR;
+    }
     if (msp->buffer_offset < static_cast<uint32_t>(MSP2_HEADER_LEN + size + 1)) {
       return MSP_EOF;
     }
@@ -1174,67 +1221,84 @@ msp_status_t msp_process_serial(msp_t *msp, uint8_t data, bool fault_mode) {
 }
 
 msp_status_t msp_process_telemetry(msp_t *msp, uint8_t *data, uint32_t len) {
-  if (len < 1) {
+  if (!msp || !data || len < 1) {
     return MSP_EOF;
   }
-
-  uint8_t offset = 0;
-
-  const uint8_t status = data[offset++];
-  const uint8_t version = (status & MSP_STATUS_VERSION_MASK) >> MSP_STATUS_VERSION_SHIFT;
-  const uint8_t sequence = status & MSP_STATUS_SEQUENCE_MASK;
-  if (version > 2) {
-    return MSP_ERROR;
-  }
-
-  static bool packet_started = false;
 
   static uint16_t last_size = 0;
   static uint16_t last_cmd = 0;
   static uint8_t last_seq = 0;
 
-  if (status & MSP_STATUS_START_MASK) { // first chunk
-    if (len < MSP_TLM_HEADER_LEN) {
-      return MSP_EOF;
-    }
+  uint32_t offset = 0;
+  const uint8_t status = data[offset++];
+  const uint8_t version = (status & MSP_STATUS_VERSION_MASK) >> MSP_STATUS_VERSION_SHIFT;
+  const uint8_t sequence = status & MSP_STATUS_SEQUENCE_MASK;
+  if (version == 0 || version > 2) {
+    last_size = 0;
+    msp->buffer_offset = 0;
+    return MSP_ERROR;
+  }
 
+  if (status & MSP_STATUS_START_MASK) { // first chunk
+    last_size = 0;
+    msp->buffer_offset = 0;
+
+    uint16_t frame_size = 0;
     if (version == 1) {
-      last_size = data[offset++];
+      if (len < 3) {
+        return MSP_EOF;
+      }
+      frame_size = data[offset++];
       last_cmd = data[offset++];
-      if (last_size == 0xFF) {
-        last_size = (data[offset + 1] << 8) | data[offset];
+      if (frame_size == 0xFF) {
+        if (len < 5) {
+          return MSP_EOF;
+        }
+        frame_size = ((uint16_t)data[offset + 1] << 8) | data[offset];
         offset += 2;
       }
     } else {
+      if (len < 6) {
+        return MSP_EOF;
+      }
       offset++; // skip flags
-      last_cmd = (data[offset + 1] << 8) | data[offset];
+      last_cmd = ((uint16_t)data[offset + 1] << 8) | data[offset];
       offset += 2;
-      last_size = (data[offset + 1] << 8) | data[offset];
+      frame_size = ((uint16_t)data[offset + 1] << 8) | data[offset];
       offset += 2;
     }
 
-    packet_started = true;
-    msp->buffer_offset = 0;
-  } else { // second chunk
-    if (!packet_started) {
+    if (frame_size > msp->buffer_size) {
       return MSP_ERROR;
     }
-    if (((last_seq + 1) & MSP_STATUS_SEQUENCE_MASK) != sequence) {
-      packet_started = false;
+
+    last_size = frame_size;
+  } else { // continuation chunk
+    if (msp->buffer_offset >= last_size || ((last_seq + 1) & MSP_STATUS_SEQUENCE_MASK) != sequence) {
+      last_size = 0;
+      msp->buffer_offset = 0;
       return MSP_ERROR;
     }
   }
 
   last_seq = sequence;
 
-  memcpy(msp->buffer + msp->buffer_offset, data + offset, len - offset);
-  msp->buffer_offset += len - offset;
+  const uint32_t chunk_len = len - offset;
+  const uint32_t remaining = last_size - msp->buffer_offset;
+  const uint32_t copy_len = MIN(chunk_len, remaining);
+  if (copy_len > 0) {
+    memcpy(msp->buffer + msp->buffer_offset, data + offset, copy_len);
+    msp->buffer_offset += copy_len;
+  }
 
   if (msp->buffer_offset < last_size) {
     return MSP_EOF;
   }
 
+  const uint16_t payload_size = last_size;
+  last_size = 0;
+  msp->buffer_offset = 0;
   quic_debugf("msp crsf 0x%x", last_cmd);
-  msp_process_serial_cmd(msp, version == 1 ? MSP1_MAGIC : MSP2_MAGIC, last_cmd, msp->buffer, last_size);
+  msp_process_serial_cmd(msp, version == 1 ? MSP1_MAGIC : MSP2_MAGIC, last_cmd, msp->buffer, payload_size);
   return MSP_SUCCESS;
 }

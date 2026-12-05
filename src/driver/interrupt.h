@@ -15,15 +15,44 @@
 #define USB_PRIORITY 0x6
 #define ADC_PRIORITY 0x7
 
+static inline uint8_t __basepri_get() {
+#ifndef SIMULATOR
+  return __get_BASEPRI();
+#else
+  return 0;
+#endif
+}
+
 static inline void __basepri_restore(uint8_t *val) {
 #ifndef SIMULATOR
+#ifdef STM32F7
+  const uint32_t primask = __get_PRIMASK();
+  __disable_irq();
   __set_BASEPRI(*val);
+  __DSB();
+  __ISB();
+  if ((primask & 1U) == 0U)
+    __enable_irq();
+#else
+  __set_BASEPRI(*val);
+#endif
 #endif
 }
 
 static inline uint8_t __basepri_set_max(uint8_t prio) {
 #ifndef SIMULATOR
+#ifdef STM32F7
+  // Cortex-M7 r0p1 Erratum 837070: mask interrupts across MSR BASEPRI_MAX.
+  const uint32_t primask = __get_PRIMASK();
+  __disable_irq();
   __set_BASEPRI_MAX(prio << (8U - __NVIC_PRIO_BITS));
+  __DSB();
+  __ISB();
+  if ((primask & 1U) == 0U)
+    __enable_irq();
+#else
+  __set_BASEPRI_MAX(prio << (8U - __NVIC_PRIO_BITS));
+#endif
 #endif
   return 1;
 }
@@ -33,7 +62,7 @@ static inline uint8_t __basepri_set_max(uint8_t prio) {
 // Full memory barrier is placed at start and at exit of block
 // __unused__ attribute is used to supress CLang warning
 #define ATOMIC_BLOCK(prio) \
-  for (uint8_t __basepri_save __attribute__((__cleanup__(__basepri_restore), __unused__)) = __get_BASEPRI(), __todo = __basepri_set_max(prio); __todo; __todo = 0)
+  for (uint8_t __basepri_save __attribute__((__cleanup__(__basepri_restore), __unused__)) = __basepri_get(), __todo = __basepri_set_max(prio); __todo; __todo = 0)
 
 __attribute__((always_inline)) static inline int __int_disable_irq() {
 #ifndef SIMULATOR
@@ -60,7 +89,7 @@ __attribute__((always_inline)) static inline void __int_restore_irq(int *primask
 #ifndef SIMULATOR
 #define MEMORY_BARRIER() __DMB()
 #else
-#define MEMORY_BARRIER()
+#define MEMORY_BARRIER() __atomic_thread_fence(__ATOMIC_SEQ_CST)
 #endif
 
 void interrupt_init();

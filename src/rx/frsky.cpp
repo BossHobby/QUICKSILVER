@@ -14,7 +14,7 @@
 uint8_t protocol_state = FRSKY_STATE_DETECT;
 uint8_t list_length = 0;
 
-static uint8_t cal_data[255][3];
+static uint8_t cal_data[256][3];
 
 static uint32_t time_tuned_ms;
 
@@ -172,7 +172,7 @@ static uint8_t get_bind() {
   if (len == 0) {
     return 0;
   }
-  if (len > 35) {
+  if (len < 13 || len > 35) {
     cc2500_strobe(CC2500_SFRX);
     return 0;
   }
@@ -187,7 +187,7 @@ static uint8_t get_bind() {
       quic_debugf("FRSKY: bind packet tx_id %d,%d rx_num %d", profile.receiver.bind.frsky.tx_id[0], profile.receiver.bind.frsky.tx_id[1], profile.receiver.bind.frsky.rx_num);
     }
 
-    if (rx_spi_packet[5] == profile.receiver.bind.frsky.idx) {
+    if (rx_spi_packet[5] <= 45 && rx_spi_packet[5] == profile.receiver.bind.frsky.idx) {
       for (uint8_t n = 0; n < 5; n++) {
         profile.receiver.bind.frsky.hop_data[rx_spi_packet[5] + n] = rx_spi_packet[6 + n];
       }
@@ -204,12 +204,13 @@ static uint8_t get_bind() {
 
 void calibrate_channels() {
   // calibrate all channels
-  for (uint32_t c = 0; c < 0xFF; c++) {
+  for (uint32_t c = 0; c <= 0xFF; c++) {
     cc2500_strobe(CC2500_SIDLE);
     cc2500_write_reg(CC2500_CHANNR, c);
 
     cc2500_strobe(CC2500_SCAL);
-    while (cc2500_read_reg(CC2500_MARCSTATE) != 0x01)
+    const uint32_t start_us = time_micros();
+    while (cc2500_read_reg(CC2500_MARCSTATE) != 0x01 && (time_micros() - start_us) < 2000)
       ;
 
     cal_data[c][0] = cc2500_read_reg(CC2500_FSCAL3);

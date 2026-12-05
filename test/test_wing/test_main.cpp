@@ -528,7 +528,7 @@ static void test_pid_integral_stays_on_its_surface_in_turns() {
   state.error = (vec3_t){{0.1f, 0.1f, 0.0f}};
   for (unsigned i = 0; i < 1000; i++)
     pid_calc();
-  const vec3_t trim = *pid_get_ierror();
+  const vec3_t trim = state.pid_i_term;
   TEST_ASSERT_TRUE(trim.roll > 0.1f);
 
   // A banked turn pitches and yaws the body; the trims stay with their surfaces.
@@ -538,9 +538,9 @@ static void test_pid_integral_stays_on_its_surface_in_turns() {
   state.gyro_delta_angle = (vec3_t){{0.0f, 0.3f * state.looptime, 0.6f * state.looptime}};
   for (unsigned i = 0; i < 5000; i++)
     pid_calc();
-  TEST_ASSERT_FLOAT_WITHIN(0.0001f, trim.roll, pid_get_ierror()->roll);
-  TEST_ASSERT_FLOAT_WITHIN(0.0001f, trim.pitch, pid_get_ierror()->pitch);
-  TEST_ASSERT_FLOAT_WITHIN(0.0001f, 0.0f, pid_get_ierror()->yaw);
+  TEST_ASSERT_FLOAT_WITHIN(0.0001f, trim.roll, state.pid_i_term.roll);
+  TEST_ASSERT_FLOAT_WITHIN(0.0001f, trim.pitch, state.pid_i_term.pitch);
+  TEST_ASSERT_FLOAT_WITHIN(0.0001f, 0.0f, state.pid_i_term.yaw);
 }
 static void test_autotrim_captures_integral_correction_before_reset() {
   arm();
@@ -558,9 +558,9 @@ static void test_autotrim_captures_integral_correction_before_reset() {
   TEST_ASSERT_TRUE(before > 0.1f);
   finish_autotrim();
   TEST_ASSERT_FLOAT_WITHIN(0.0001f, before, pwm_values[1]);
-  TEST_ASSERT_FLOAT_WITHIN(0.0001f, 0.0f, pid_get_ierror()->roll);
-  TEST_ASSERT_FLOAT_WITHIN(0.0001f, 0.0f, pid_get_ierror()->pitch);
-  TEST_ASSERT_FLOAT_WITHIN(0.0001f, 0.0f, pid_get_ierror()->yaw);
+  TEST_ASSERT_FLOAT_WITHIN(0.0001f, 0.0f, state.pid_i_term.roll);
+  TEST_ASSERT_FLOAT_WITHIN(0.0001f, 0.0f, state.pid_i_term.pitch);
+  TEST_ASSERT_FLOAT_WITHIN(0.0001f, 0.0f, state.pid_i_term.yaw);
 
   control();
   TEST_ASSERT_FLOAT_WITHIN(0.001f, before, pwm_values[1]);

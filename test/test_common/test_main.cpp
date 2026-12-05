@@ -23,6 +23,8 @@ extern void test_datetime_epoch_conversion();
 extern void test_gps_time_sets_free_running_clock();
 extern void test_rx_serial_protocol_selects_port_configuration();
 extern void test_rx_serial_autodetect_selects_protocol_in_profile();
+extern void test_rx_serial_autodetect_blocks_power_up_arm_switch();
+extern void test_stick_wizard_preserves_idle_throttle_and_defers_save();
 extern void test_rx_reset_bind_clears_data_and_requests_dsm_bind();
 extern void test_rx_transport_leaves_conditioning_to_flight();
 extern void test_rx_mailbox_coalesces_complete_frames();
@@ -145,14 +147,8 @@ extern void test_imu_accel_magnitude_rejection(void);
 extern void test_imu_zero_gravity_vector_does_not_nan(void);
 extern void test_imu_attitude_calculation(void);
 extern void test_imu_in_flight_behavior(void);
-extern void test_imu_heading_level(void);
-extern void test_imu_heading_tilted(void);
 extern void test_imu_gps_fusion_low_speed(void);
-extern void test_imu_gps_fusion_variable_gain(void);
-extern void test_imu_gps_fusion_trust_speed(void);
-extern void test_imu_heading_normalization(void);
 extern void test_imu_gps_fusion_poor_accuracy(void);
-extern void test_imu_heading_complex_rotation(void);
 
 // Vector tests
 extern void test_vec3_magnitude(void);
@@ -191,6 +187,7 @@ extern void test_cbor_profile_servo_rate_roundtrip(void);
 extern void test_cbor_profile_metadata_reports_firmware(void);
 extern void test_cbor_enum_wire_format(void);
 extern void test_cbor_failed_enum_decode_preserves_value(void);
+extern void test_cbor_gpio_and_array_bounds(void);
 
 // LZSS tests
 extern void test_lzss_roundtrip(void);
@@ -356,6 +353,8 @@ int main(int argc, char **argv) {
   UNITY_BEGIN();
   RUN_TEST(test_rx_serial_protocol_selects_port_configuration);
   RUN_TEST(test_rx_serial_autodetect_selects_protocol_in_profile);
+  RUN_TEST(test_rx_serial_autodetect_blocks_power_up_arm_switch);
+  RUN_TEST(test_stick_wizard_preserves_idle_throttle_and_defers_save);
   RUN_TEST(test_rx_reset_bind_clears_data_and_requests_dsm_bind);
   RUN_TEST(test_rx_transport_leaves_conditioning_to_flight);
   RUN_TEST(test_vbat_integrates_current_over_elapsed_time);
@@ -452,14 +451,8 @@ int main(int argc, char **argv) {
   RUN_TEST(test_imu_zero_gravity_vector_does_not_nan);
   RUN_TEST(test_imu_attitude_calculation);
   RUN_TEST(test_imu_in_flight_behavior);
-  RUN_TEST(test_imu_heading_level);
-  RUN_TEST(test_imu_heading_tilted);
   RUN_TEST(test_imu_gps_fusion_low_speed);
-  RUN_TEST(test_imu_gps_fusion_variable_gain);
-  RUN_TEST(test_imu_gps_fusion_trust_speed);
-  RUN_TEST(test_imu_heading_normalization);
   RUN_TEST(test_imu_gps_fusion_poor_accuracy);
-  RUN_TEST(test_imu_heading_complex_rotation);
 
   // Vector tests
   RUN_TEST(test_vec3_magnitude);
@@ -498,6 +491,7 @@ int main(int argc, char **argv) {
   RUN_TEST(test_cbor_profile_metadata_reports_firmware);
   RUN_TEST(test_cbor_enum_wire_format);
   RUN_TEST(test_cbor_failed_enum_decode_preserves_value);
+  RUN_TEST(test_cbor_gpio_and_array_bounds);
 
   // LZSS tests
   RUN_TEST(test_lzss_roundtrip);

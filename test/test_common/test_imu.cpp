@@ -174,90 +174,48 @@ void test_imu_in_flight_behavior(void) {
   TEST_ASSERT_FLOAT_WITHIN(0.01f, ACC_1G, mag);
 }
 
-// Test heading computation with level quad - REMOVED
-// Heading/attitude computation moved to attitude module
-void test_imu_heading_level(void) {
-  // This test is no longer applicable as IMU doesn't compute heading
-  // The functionality is tested in test_attitude.c
-  TEST_PASS();
-}
-
-// Test heading computation with tilted quad - REMOVED
-// Heading/attitude computation moved to attitude module
-void test_imu_heading_tilted(void) {
-  // This test is no longer applicable as IMU doesn't compute heading
-  // The functionality is tested in test_attitude.c
-  TEST_PASS();
-}
-
 // Test GPS heading fusion with low speed
 void test_imu_gps_fusion_low_speed(void) {
+  const auto saved_profile = profile;
   imu_setUp();
+  profile.serial.gps = SERIAL_PORT1;
+  imu_init();
 
-  // Set initial heading
-  state.attitude.yaw = 0.0f;
-  state.heading = 0.0f;
-
-  // GPS data with low speed
+  flags.arm_state = 1;
+  state.accel_raw.yaw = ACC_1G;
   state.gps_health.lock = true;
-  state.gps_speed = 1.5f; // Below minimum
+  state.gps_last_update_ms = time_millis();
+  state.gps_speed = 0.5f; // Below GPS_MIN_SPEED (1.0 m/s)
   state.gps_heading = 90.0f;
   state.gps_heading_accuracy = 2.0f;
 
   imu_calc();
 
-  // Should not fuse GPS (speed too low)
+  TEST_ASSERT_TRUE((state.heading_correction_flags & HEADING_LOW_SPEED) != 0);
   TEST_ASSERT_FLOAT_WITHIN(0.1f, 0.0f, state.heading);
-}
-
-// Test GPS heading fusion with variable gain - REMOVED
-// GPS heading fusion moved to attitude module
-void test_imu_gps_fusion_variable_gain(void) {
-  // This test is no longer applicable as IMU doesn't handle GPS fusion
-  // The functionality is tested in test_attitude.c
-  TEST_PASS();
-}
-
-// Test GPS heading fusion at trust speed - REMOVED
-// GPS heading fusion moved to attitude module
-void test_imu_gps_fusion_trust_speed(void) {
-  // This test is no longer applicable as IMU doesn't handle GPS fusion
-  // The functionality is tested in test_attitude.c
-  TEST_PASS();
-}
-
-// Test heading normalization - REMOVED
-// Heading normalization moved to attitude module
-void test_imu_heading_normalization(void) {
-  // This test is no longer applicable as IMU doesn't compute heading
-  // The functionality is tested in test_attitude.c
-  TEST_PASS();
+  flags = {};
+  profile = saved_profile;
 }
 
 // Test GPS heading accuracy rejection
 void test_imu_gps_fusion_poor_accuracy(void) {
+  const auto saved_profile = profile;
   imu_setUp();
+  profile.serial.gps = SERIAL_PORT1;
+  imu_init();
 
-  // Set initial heading
-  state.attitude.yaw = 0.0f;
-  state.heading = 0.0f;
-
-  // GPS data with poor accuracy
+  flags.arm_state = 1;
+  state.accel_raw.yaw = ACC_1G;
   state.gps_health.lock = true;
-  state.gps_speed = 15.0f; // Good speed
+  state.gps_last_update_ms = time_millis();
+  state.gps_speed = 15.0f;
   state.gps_heading = 90.0f;
-  state.gps_heading_accuracy = 10.0f; // Poor accuracy (> 5 degrees)
+  state.gps_heading_accuracy = 20.0f; // >= GPS_MAX_HEADING_ACCURACY (15 degrees)
 
   imu_calc();
 
-  // Should not fuse GPS (accuracy too poor)
+  TEST_ASSERT_TRUE((state.heading_correction_flags & HEADING_POOR_ACCURACY) != 0);
   TEST_ASSERT_FLOAT_WITHIN(0.1f, 0.0f, state.heading);
-}
-
-// Test heading with complex rotation - REMOVED
-// Heading computation moved to attitude module
-void test_imu_heading_complex_rotation(void) {
-  // This test is no longer applicable as IMU doesn't compute heading
-  // The functionality is tested in test_attitude.c
-  TEST_PASS();
+  flags = {};
+  profile = saved_profile;
 }

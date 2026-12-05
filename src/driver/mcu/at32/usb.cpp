@@ -1,5 +1,8 @@
 #include "driver/usb.h"
 
+#include <FreeRTOS.h>
+#include <task.h>
+
 #include <cdc_class.h>
 #include <cdc_desc.h>
 #include <usb_conf.h>
@@ -15,10 +18,21 @@
 #include "driver/interrupt.h"
 #include "driver/time.h"
 
+typedef enum {
+  CDC_TX_IDLE,
+  CDC_TX_BUSY,
+  CDC_TX_ZLP,
+} cdc_tx_state_t;
+
 static otg_core_type otg_core_struct;
 
 static volatile bool rx_stalled = false;
-static volatile bool tx_stalled = true;
+static volatile cdc_tx_state_t tx_state = CDC_TX_IDLE;
+
+static void usb_cdc_reset_transfer_state() {
+  rx_stalled = false;
+  tx_state = CDC_TX_IDLE;
+}
 
 static bool usb_cdc_tx_ready() {
   cdc_struct_type *pcdc = (cdc_struct_type *)otg_core_struct.dev.class_handler->pdata;
@@ -80,7 +94,13 @@ void usb_drv_init() {
             &cdc_desc_handler);
 }
 
+extern "C" void usb_cdc_connect_handler() {
+  usb_cdc_reset_transfer_state();
+  flags.usb_active = 1;
+}
+
 extern "C" void usb_cdc_disconnect_handler() {
+  usb_cdc_reset_transfer_state();
   flags.usb_active = 0;
 }
 
@@ -105,19 +125,16 @@ extern "C" void usb_cdc_rx_handler() {
 }
 
 static void usb_cdc_kickoff_rx() {
-  if (!rx_stalled) {
-    return;
+  ATOMIC_BLOCK(USB_PRIORITY) {
+    if (rx_stalled) {
+      usb_cdc_rx_handler();
+    }
   }
-
-  interrupt_disable(OTGFS1_IRQn);
-  usb_cdc_rx_handler();
-  interrupt_enable(OTGFS1_IRQn, USB_PRIORITY);
 }
 
 extern "C" void usb_cdc_tx_handler() {
   flags.usb_active = 1;
 
-  static volatile bool did_zlp = false;
   static uint8_t buf[USBD_CDC_OUT_MAXPACKET_SIZE];
 
   if (!usb_cdc_tx_ready()) {
@@ -128,34 +145,22 @@ extern "C" void usb_cdc_tx_handler() {
 
   if (len) {
     usb_vcp_send_data(&otg_core_struct.dev, buf, len);
-    tx_stalled = false;
-
-    // transfers smaller than max size count as zlp
-    if (len == USBD_CDC_OUT_MAXPACKET_SIZE) {
-      did_zlp = false;
-    } else {
-      did_zlp = true;
-    }
+    // A full packet needs a trailing ZLP if no further data follows; a short packet terminates the transfer.
+    tx_state = (len == USBD_CDC_OUT_MAXPACKET_SIZE) ? CDC_TX_BUSY : CDC_TX_ZLP;
+  } else if (tx_state == CDC_TX_BUSY) {
+    usb_vcp_send_data(&otg_core_struct.dev, 0, 0);
+    tx_state = CDC_TX_ZLP;
   } else {
-    if (!did_zlp) {
-      // no zlp sent, flush now
-      usb_vcp_send_data(&otg_core_struct.dev, 0, 0);
-      tx_stalled = false;
-      did_zlp = true;
-    } else {
-      tx_stalled = true;
-    }
+    tx_state = CDC_TX_IDLE;
   }
 }
 
-void usb_cdc_kickoff_tx() {
-  if (!tx_stalled) {
-    return;
+static void usb_cdc_kickoff_tx() {
+  ATOMIC_BLOCK(USB_PRIORITY) {
+    if (tx_state == CDC_TX_IDLE) {
+      usb_cdc_tx_handler();
+    }
   }
-
-  interrupt_disable(OTGFS1_IRQn);
-  usb_cdc_tx_handler();
-  interrupt_enable(OTGFS1_IRQn, USB_PRIORITY);
 }
 
 uint32_t usb_serial_read(uint8_t *data, uint32_t len) {
@@ -183,6 +188,8 @@ void usb_serial_write(uint8_t *data, uint32_t len) {
       last_progress = time_millis();
     } else if (time_millis() - last_progress > USB_WRITE_TIMEOUT_MS) {
       break;
+    } else {
+      taskYIELD();
     }
   }
 }

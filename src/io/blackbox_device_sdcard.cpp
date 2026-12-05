@@ -2,7 +2,9 @@
 
 #ifdef USE_BLACKBOX
 
+#include <FreeRTOS.h>
 #include <string.h>
+#include <task.h>
 
 #include "core/project.h"
 #include "driver/blackbox/sdcard.h"
@@ -65,7 +67,8 @@ sdcard_do_more:
     if (sdcard_read_pages(blackbox_write_buffer, 0, 1)) {
       memcpy((uint8_t *)&blackbox_device_header, blackbox_write_buffer, sizeof(blackbox_device_header_t));
 
-      if (blackbox_device_header.magic != BLACKBOX_HEADER_MAGIC) {
+      if (blackbox_device_header.magic != BLACKBOX_HEADER_MAGIC ||
+          blackbox_device_header.file_num > BLACKBOX_DEVICE_MAX_FILES) {
         blackbox_device_header.magic = BLACKBOX_HEADER_MAGIC;
         blackbox_device_header.file_num = 0;
 
@@ -233,18 +236,22 @@ bool blackbox_device_sdcard_write(const uint8_t *buffer, const uint16_t size) {
 }
 
 void blackbox_device_sdcard_read(const uint32_t file_index, const uint32_t offset, uint8_t *buffer, const uint32_t size) {
+  if (file_index >= blackbox_device_header.file_num || file_index >= BLACKBOX_DEVICE_MAX_FILES) {
+    return;
+  }
   const blackbox_device_file_t *file = &blackbox_device_header.files[file_index];
 
   const uint32_t sector_offset = (file->start + offset) / PAGE_SIZE;
   const uint32_t sectors = size / PAGE_SIZE + (size % PAGE_SIZE ? 1 : 0);
 
-  while (1) {
+  const uint32_t start = time_millis();
+  while (time_millis() - start < 1000) {
     if (sdcard_update() == SDCARD_ERROR)
       break;
     if (sdcard_read_pages(buffer, sector_offset, sectors)) {
       break;
     }
-    __NOP();
+    taskYIELD();
   }
 }
 

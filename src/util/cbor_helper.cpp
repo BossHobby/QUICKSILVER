@@ -31,8 +31,13 @@ cbor_result_t cbor_decode_float_array(cbor_value_t *enc, float *array, uint32_t 
   cbor_container_t container;
   CBOR_CHECK_ERROR(cbor_result_t res = cbor_decode_array(enc, &container))
 
-  for (uint32_t i = 0; i < size; i++) {
+  const uint32_t array_size = cbor_decode_array_size(enc, &container);
+  const uint32_t limit = MIN(size, array_size);
+  for (uint32_t i = 0; i < limit; i++) {
     CBOR_CHECK_ERROR(res = cbor_decode_float(enc, &array[i]));
+  }
+  for (uint32_t i = limit; i < array_size; i++) {
+    CBOR_CHECK_ERROR(res = cbor_decode_skip(enc));
   }
 
   return res;
@@ -42,8 +47,13 @@ cbor_result_t cbor_decode_uint8_array(cbor_value_t *enc, uint8_t *array, uint32_
   cbor_container_t container;
   CBOR_CHECK_ERROR(cbor_result_t res = cbor_decode_array(enc, &container));
 
-  for (uint32_t i = 0; i < size; i++) {
+  const uint32_t array_size = cbor_decode_array_size(enc, &container);
+  const uint32_t limit = MIN(size, array_size);
+  for (uint32_t i = 0; i < limit; i++) {
     CBOR_CHECK_ERROR(res = cbor_decode_uint8_t(enc, &array[i]));
+  }
+  for (uint32_t i = limit; i < array_size; i++) {
+    CBOR_CHECK_ERROR(res = cbor_decode_skip(enc));
   }
 
   return res;
