@@ -105,6 +105,9 @@ void osd_write_char(const char val);
 void osd_write_uint(uint32_t val, uint8_t width);
 void osd_write_int(int32_t val, uint8_t width);
 void osd_write_float(float val, uint8_t width, uint8_t precision);
+// The character the screen buffer holds at a layout position, written this
+// pass or kept from earlier ones; zero off the screen.
+uint8_t osd_read_char(uint8_t x, uint8_t y);
 
 cbor_result_t cbor_encode_osd_screen_t(cbor_value_t *enc, const osd_screen_t *o);
 // Font access on analog OSD devices: 54 bytes per character, MAX7456 format.

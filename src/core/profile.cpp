@@ -371,7 +371,7 @@ const profile_t default_profile = {
                     ENCODE_OSD_ELEMENT(0, 0, 7, 14, 7, 18, 0),    // OSD_WATTS
                     ENCODE_OSD_ELEMENT(0, 0, 1, 10, 1, 11, 0),    // OSD_GPS_SATS
                     ENCODE_OSD_ELEMENT(0, 0, 1, 9, 1, 10, 0),     // OSD_GPS_SPEED
-                    ENCODE_OSD_ELEMENT(0, 0, 1, 8, 1, 9, 0),      // OSD_ROVER_INCLINOMETER
+                    ENCODE_OSD_ELEMENT(0, 0, 1, 8, 1, 9, 0),      // OSD_INCLINOMETER
                     ENCODE_OSD_ELEMENT(0, 0, 24, 2, 46, 2, 0),    // OSD_CRSF_TX_POWER
                     ENCODE_OSD_ELEMENT(0, 0, 1, 2, 1, 2, 0),      // OSD_ALTITUDE
                     ENCODE_OSD_ELEMENT(0, 0, 12, 2, 23, 2, 0),    // OSD_GPS_HOME
@@ -380,6 +380,11 @@ const profile_t default_profile = {
                     ENCODE_OSD_ELEMENT(0, 0, 1, 7, 1, 8, 0),      // OSD_WIND
                     ENCODE_OSD_ELEMENT(0, 0, 24, 3, 46, 3, 0),    // OSD_RSSI_DBM
                     ENCODE_OSD_ELEMENT(0, 0, 24, 4, 46, 4, 0),    // OSD_SNR
+                    ENCODE_OSD_ELEMENT(0, 0, 15, 7, 26, 9, 0),    // OSD_HORIZON
+                    ENCODE_OSD_ELEMENT(0, 0, 12, 3, 23, 3, 0),    // OSD_HEADING
+                    ENCODE_OSD_ELEMENT(0, 0, 1, 4, 1, 4, 0),      // OSD_FLIGHT_DISTANCE
+                    ENCODE_OSD_ELEMENT(0, 0, 1, 5, 1, 5, 0),      // OSD_EFFICIENCY
+                    ENCODE_OSD_ELEMENT(0, 0, 1, 11, 1, 13, 0),    // OSD_GPS_COORDINATES
                 },
             },
             [OSD_PROFILE_2] = {
@@ -401,7 +406,7 @@ const profile_t default_profile = {
                     ENCODE_OSD_ELEMENT(0, 0, 7, 14, 7, 18, 0),    // OSD_WATTS
                     ENCODE_OSD_ELEMENT(0, 0, 1, 10, 1, 11, 0),    // OSD_GPS_SATS
                     ENCODE_OSD_ELEMENT(0, 0, 1, 9, 1, 10, 0),     // OSD_GPS_SPEED
-                    ENCODE_OSD_ELEMENT(0, 0, 1, 8, 1, 9, 0),      // OSD_ROVER_INCLINOMETER
+                    ENCODE_OSD_ELEMENT(0, 0, 1, 8, 1, 9, 0),      // OSD_INCLINOMETER
                     ENCODE_OSD_ELEMENT(0, 0, 24, 2, 46, 2, 0),    // OSD_CRSF_TX_POWER
                     ENCODE_OSD_ELEMENT(0, 0, 1, 2, 1, 2, 0),      // OSD_ALTITUDE
                     ENCODE_OSD_ELEMENT(0, 0, 12, 2, 23, 2, 0),    // OSD_GPS_HOME
@@ -410,6 +415,11 @@ const profile_t default_profile = {
                     ENCODE_OSD_ELEMENT(0, 0, 1, 7, 1, 8, 0),      // OSD_WIND
                     ENCODE_OSD_ELEMENT(0, 0, 24, 3, 46, 3, 0),    // OSD_RSSI_DBM
                     ENCODE_OSD_ELEMENT(0, 0, 24, 4, 46, 4, 0),    // OSD_SNR
+                    ENCODE_OSD_ELEMENT(0, 0, 15, 7, 26, 9, 0),    // OSD_HORIZON
+                    ENCODE_OSD_ELEMENT(0, 0, 12, 3, 23, 3, 0),    // OSD_HEADING
+                    ENCODE_OSD_ELEMENT(0, 0, 1, 4, 1, 4, 0),      // OSD_FLIGHT_DISTANCE
+                    ENCODE_OSD_ELEMENT(0, 0, 1, 5, 1, 5, 0),      // OSD_EFFICIENCY
+                    ENCODE_OSD_ELEMENT(0, 0, 1, 11, 1, 13, 0),    // OSD_GPS_COORDINATES
                 },
             },
         },

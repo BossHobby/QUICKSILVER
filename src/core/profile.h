@@ -8,7 +8,7 @@
 #include "util/mutex.h"
 #include "util/vector.h"
 
-#define OSD_NUMBER_ELEMENTS 32
+#define OSD_NUMBER_ELEMENTS 48
 #define BIND_RAW_STORAGE_SIZE 60
 #define VTX_POWER_LABEL_LEN 5
 
@@ -46,6 +46,11 @@
 //        osd: add metric or imperial units.
 //        wing: add airspeed sensor selection, its use for control and its learned scale.
 //        osd: show the wing pitot airspeed as an airspeed element option.
+//        osd: add the artificial horizon element, with a sidebars option.
+//        osd: add heading, distance flown and consumption per distance elements, and
+//            energy drawn as a current drawn option.
+//        osd: store 48 elements (was 32); add the gps coordinates element, the horizon's
+//            pitch steps options and the volts battery gauge options.
 // 0.2.7 (20e42bd6): profile: bump version for watts osd element.
 // 0.2.6 (0101bd67): profile: bump version for throttle curve.
 // 0.2.5 (c9dec9f1): add osd profiles.

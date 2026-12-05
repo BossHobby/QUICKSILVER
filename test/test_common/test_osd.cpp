@@ -525,6 +525,290 @@ void test_osd_rx_link_shows_rssi_dbm_and_snr() {
   osd_display_reset();
 }
 
+static void render_osd_passes() {
+  for (unsigned i = 0; i < 40; i++) {
+    time_test_advance_us(1000);
+    osd_display();
+  }
+}
+
+// The column's bar glyph step counted from the top of the horizon box, or -1.
+static int32_t horizon_step(uint8_t center_x, uint8_t center_y, int8_t dx) {
+  int32_t found = -1;
+  for (int8_t dy = -4; dy <= 4; dy++) {
+    const uint8_t c = simulator_osd_test_char(center_x + dx, center_y + dy);
+    if (c >= 0x80 && c <= 0x88) {
+      TEST_ASSERT_EQUAL_MESSAGE(-1, found, "one bar per column");
+      found = (dy + 4) * 9 + (c - 0x80);
+    }
+  }
+  return found;
+}
+
+void test_osd_horizon_follows_attitude() {
+  const auto saved_osd = profile.osd;
+  const auto saved_state = state;
+  const auto saved_flags = flags;
+  flags = {};
+  state = {};
+  constexpr uint8_t cx = 20, cy = 8;
+  for (auto &p : profile.osd.profiles) {
+    memset(p.elements, 0, sizeof(p.elements));
+    p.elements[OSD_HORIZON] = ENCODE_OSD_ELEMENT(1, 0, 15, 7, cx, cy, OSD_HORIZON_LINE);
+  }
+  osd_device_init();
+  osd_clear();
+  osd_display_reset();
+  simulator_osd_test_reset(false);
+
+  // Level: the middle glyph across the middle row, 15 columns on the
+  // simulator's HD screen.
+  render_osd_passes();
+  for (int8_t dx = -7; dx <= 7; dx++)
+    TEST_ASSERT_EQUAL(40, horizon_step(cx, cy, dx));
+  TEST_ASSERT_EQUAL(' ', simulator_osd_test_char(cx - 8, cy));
+  TEST_ASSERT_EQUAL(' ', simulator_osd_test_char(cx + 8, cy));
+
+  // Nose down raises the line; the old row is erased.
+  state.attitude.pitch = 10.0f * DEGTORAD;
+  render_osd_passes();
+  const int32_t raised = horizon_step(cx, cy, 0);
+  TEST_ASSERT_TRUE(raised < 40 - 9);
+  for (int8_t dx = -7; dx <= 7; dx++)
+    TEST_ASSERT_EQUAL(raised, horizon_step(cx, cy, dx));
+
+  // Rolling right raises the right end, symmetric about the middle.
+  state.attitude.pitch = 0.0f;
+  state.attitude.roll = 30.0f * DEGTORAD;
+  render_osd_passes();
+  TEST_ASSERT_EQUAL(40, horizon_step(cx, cy, 0));
+  TEST_ASSERT_TRUE(horizon_step(cx, cy, 4) < horizon_step(cx, cy, 1));
+  TEST_ASSERT_EQUAL(80 - horizon_step(cx, cy, 4), horizon_step(cx, cy, -4));
+
+  // Past the pitch limit the line stays at the edge of the box.
+  state.attitude.roll = 0.0f;
+  state.attitude.pitch = -60.0f * DEGTORAD;
+  render_osd_passes();
+  TEST_ASSERT_EQUAL(65, horizon_step(cx, cy, 0));
+
+  // Past Betaflight's 40 degrees the line keeps following the roll.
+  state.attitude.pitch = 0.0f;
+  state.attitude.roll = 50.0f * DEGTORAD;
+  render_osd_passes();
+  TEST_ASSERT_TRUE(horizon_step(cx, cy, 4) < 15);
+
+  // Inverted, the line lies level and pitch moves it the other way.
+  state.attitude.roll = M_PI_F;
+  render_osd_passes();
+  TEST_ASSERT_EQUAL(40, horizon_step(cx, cy, -4));
+  TEST_ASSERT_EQUAL(40, horizon_step(cx, cy, 4));
+  state.attitude.pitch = 5.0f * DEGTORAD;
+  render_osd_passes();
+  TEST_ASSERT_TRUE(horizon_step(cx, cy, 0) > 40);
+
+  // Pitch steps: 25 degrees nose down draws the 5 degree remainder, the ends
+  // hooked up toward the real horizon.
+  state.attitude.roll = 0.0f;
+  state.attitude.pitch = 25.0f * DEGTORAD;
+  for (auto &p : profile.osd.profiles)
+    p.elements[OSD_HORIZON] = ENCODE_OSD_ELEMENT(1, 0, 15, 7, cx, cy, OSD_HORIZON_STEPS);
+  render_osd_passes();
+  TEST_ASSERT_EQUAL(34, horizon_step(cx, cy, 0));
+  TEST_ASSERT_EQUAL(34, horizon_step(cx, cy, -6));
+  TEST_ASSERT_EQUAL(30, horizon_step(cx, cy, -7));
+  TEST_ASSERT_EQUAL(30, horizon_step(cx, cy, 7));
+  // On HD the rung's pitch, nose up positive, follows the right end.
+  TEST_ASSERT_EQUAL('-', simulator_osd_test_char(cx + 8, cy - 1));
+  TEST_ASSERT_EQUAL('2', simulator_osd_test_char(cx + 9, cy - 1));
+  TEST_ASSERT_EQUAL('0', simulator_osd_test_char(cx + 10, cy - 1));
+  state.attitude.pitch = -35.0f * DEGTORAD;
+  render_osd_passes();
+  TEST_ASSERT_EQUAL(46, horizon_step(cx, cy, 0));
+  TEST_ASSERT_EQUAL(50, horizon_step(cx, cy, 7));
+  TEST_ASSERT_EQUAL('3', simulator_osd_test_char(cx + 8, cy + 1));
+  TEST_ASSERT_EQUAL('0', simulator_osd_test_char(cx + 9, cy + 1));
+  TEST_ASSERT_EQUAL(' ', simulator_osd_test_char(cx + 10, cy + 1));
+  TEST_ASSERT_EQUAL(' ', simulator_osd_test_char(cx + 8, cy - 1));
+  // Within 10 degrees there is no rung to label.
+  state.attitude.pitch = 5.0f * DEGTORAD;
+  render_osd_passes();
+  TEST_ASSERT_EQUAL(' ', simulator_osd_test_char(cx + 8, cy + 1));
+  // Rolled until the right end leaves the box, the label moves to the left
+  // end, hugging it.
+  state.attitude.pitch = 25.0f * DEGTORAD;
+  state.attitude.roll = 50.0f * DEGTORAD;
+  render_osd_passes();
+  TEST_ASSERT_EQUAL(-1, horizon_step(cx, cy, 7));
+  TEST_ASSERT_EQUAL('-', simulator_osd_test_char(cx - 10, cy + 4));
+  TEST_ASSERT_EQUAL('2', simulator_osd_test_char(cx - 9, cy + 4));
+  TEST_ASSERT_EQUAL('0', simulator_osd_test_char(cx - 8, cy + 4));
+  state.attitude.roll = 0.0f;
+  // Another element on the right end's cells sends it left too.
+  for (auto &p : profile.osd.profiles)
+    p.elements[OSD_CROSSHAIR] = ENCODE_OSD_ELEMENT(1, 0, 14, 7, cx + 9, cy - 1, 0);
+  osd_clear();
+  render_osd_passes();
+  TEST_ASSERT_EQUAL('-', simulator_osd_test_char(cx - 10, cy - 1));
+  TEST_ASSERT_EQUAL('0', simulator_osd_test_char(cx - 8, cy - 1));
+  TEST_ASSERT_EQUAL(0x72, simulator_osd_test_char(cx + 9, cy - 1));
+  TEST_ASSERT_NOT_EQUAL('-', simulator_osd_test_char(cx + 8, cy - 1));
+  for (auto &p : profile.osd.profiles)
+    p.elements[OSD_CROSSHAIR] = 0;
+  osd_clear();
+
+  // Sidebars: a mark every third row, scrolling down a row per meter climbed,
+  // the arrow above while climbing.
+  state.attitude.pitch = 0.0f;
+  flags.altitude_valid = 1;
+  for (auto &p : profile.osd.profiles)
+    p.elements[OSD_HORIZON] = ENCODE_OSD_ELEMENT(1, 0, 15, 7, cx, cy, OSD_HORIZON_SIDEBARS);
+  render_osd_passes();
+  TEST_ASSERT_EQUAL(0x13, simulator_osd_test_char(cx - 12, cy - 3));
+  TEST_ASSERT_EQUAL(' ', simulator_osd_test_char(cx - 12, cy - 2));
+  TEST_ASSERT_EQUAL(0x13, simulator_osd_test_char(cx + 12, cy));
+  TEST_ASSERT_EQUAL(0x03, simulator_osd_test_char(cx - 11, cy));
+  TEST_ASSERT_EQUAL(0x02, simulator_osd_test_char(cx + 11, cy));
+  state.altitude = 1.2f;
+  state.velocity.up = 1.0f;
+  render_osd_passes();
+  TEST_ASSERT_EQUAL(' ', simulator_osd_test_char(cx + 12, cy));
+  TEST_ASSERT_EQUAL(0x13, simulator_osd_test_char(cx + 12, cy + 1));
+  TEST_ASSERT_EQUAL(0x75, simulator_osd_test_char(cx + 12, cy - 4));
+  TEST_ASSERT_EQUAL(' ', simulator_osd_test_char(cx + 12, cy + 4));
+#ifndef VEHICLE_WING
+  // Without GPS the ground speed side stands still.
+  TEST_ASSERT_EQUAL(0x13, simulator_osd_test_char(cx - 12, cy));
+#endif
+  // The tapes carry no values beside them.
+  TEST_ASSERT_EQUAL(' ', simulator_osd_test_char(cx + 14, cy));
+
+  // The navigation target altitude marks its row, 2 m above; pinned to the
+  // tape's top end from further away.
+  flags.nav_target_altitude_valid = 1;
+  state.nav_target_altitude = 3.2f;
+  render_osd_passes();
+  TEST_ASSERT_EQUAL(0x6C, simulator_osd_test_char(cx + 12, cy - 2));
+  state.nav_target_altitude = 50.0f;
+  render_osd_passes();
+  TEST_ASSERT_EQUAL(0x6C, simulator_osd_test_char(cx + 12, cy - 3));
+  TEST_ASSERT_NOT_EQUAL(0x6C, simulator_osd_test_char(cx + 12, cy - 2));
+  flags.nav_target_altitude_valid = 0;
+  render_osd_passes();
+  TEST_ASSERT_NOT_EQUAL(0x6C, simulator_osd_test_char(cx + 12, cy - 3));
+
+#ifdef VEHICLE_WING
+  // A wing tapes its airspeed with the cruise speed marked, 2 m/s faster.
+  const float saved_cruise = profile.navigation.cruise_speed;
+  profile.navigation.cruise_speed = 17.0f;
+  state.airspeed = 15.0f;
+  render_osd_passes();
+  TEST_ASSERT_EQUAL(0x64, simulator_osd_test_char(cx - 12, cy - 2));
+  TEST_ASSERT_EQUAL(' ', simulator_osd_test_char(cx - 14, cy));
+  profile.navigation.cruise_speed = saved_cruise;
+  state.airspeed = 0.0f;
+#endif
+
+  // The line leaves other elements' cells alone, and erases only its own.
+  for (auto &p : profile.osd.profiles) {
+    p.elements[OSD_CROSSHAIR] = ENCODE_OSD_ELEMENT(1, 0, 14, 7, cx - 1, cy, 0);
+    p.elements[OSD_HORIZON] = ENCODE_OSD_ELEMENT(1, 0, 15, 7, cx, cy, OSD_HORIZON_LINE);
+  }
+  osd_clear();
+  render_osd_passes();
+  TEST_ASSERT_EQUAL(0x72, simulator_osd_test_char(cx - 1, cy));
+  TEST_ASSERT_EQUAL(0x73, simulator_osd_test_char(cx, cy));
+  TEST_ASSERT_EQUAL(0x84, simulator_osd_test_char(cx - 2, cy));
+  TEST_ASSERT_EQUAL(0x84, simulator_osd_test_char(cx + 2, cy));
+  // Sidebars switched off are erased.
+  TEST_ASSERT_EQUAL(' ', simulator_osd_test_char(cx - 11, cy));
+  state.attitude.pitch = 10.0f * DEGTORAD;
+  render_osd_passes();
+  TEST_ASSERT_EQUAL(0x73, simulator_osd_test_char(cx, cy));
+  TEST_ASSERT_EQUAL(' ', simulator_osd_test_char(cx - 2, cy));
+
+  state = saved_state;
+  flags = saved_flags;
+  profile.osd = saved_osd;
+  osd_clear();
+  osd_display_reset();
+}
+
+static void show_element(osd_elements_t element, uint32_t option, uint8_t x, uint8_t y) {
+  for (auto &p : profile.osd.profiles) {
+    memset(p.elements, 0, sizeof(p.elements));
+    p.elements[element] = ENCODE_OSD_ELEMENT(1, 0, x, y, x, y, option);
+  }
+  osd_clear();
+}
+
+static void read_osd_row(char *row, uint8_t x, uint8_t y, uint8_t size) {
+  for (uint8_t i = 0; i < size - 1; i++)
+    row[i] = simulator_osd_test_char(x + i, y);
+  row[size - 1] = 0;
+}
+
+void test_osd_symbol_elements() {
+  const auto saved_osd = profile.osd;
+  const auto saved_state = state;
+  const auto saved_flags = flags;
+  const auto saved_voltage = profile.voltage;
+  flags = {};
+  state = {};
+  osd_device_init();
+  osd_clear();
+  osd_display_reset();
+  simulator_osd_test_reset(false);
+  char row[16];
+
+  // Roll and pitch glyphs, wide enough for a full turn.
+  state.attitude.roll = -170.0f * DEGTORAD;
+  state.attitude.pitch = 12.0f * DEGTORAD;
+  show_element(OSD_INCLINOMETER, 0, 0, 0);
+  render_osd_passes();
+  read_osd_row(row, 0, 0, 11);
+  TEST_ASSERT_EQUAL_STRING("\x14-170\x15  12", row);
+
+  // The volts gauge fills from the warning threshold to a full cell, on the
+  // compensated cell voltage whatever the number shows.
+  profile.voltage.vbattlow = 3.3f;
+  state.vbat_compensated_cell_avg = 4.2f;
+  state.vbat_filtered = 16.4f;
+  show_element(OSD_VOLTS, OSD_VOLTS_PACK | OSD_VOLTS_GAUGE, 0, 0);
+  render_osd_passes();
+  read_osd_row(row, 0, 0, 7);
+  TEST_ASSERT_EQUAL_STRING("\x90" "16.4\x06", row);
+  state.vbat_compensated_cell_avg = 3.75f;
+  render_osd_passes();
+  TEST_ASSERT_EQUAL(0x93, simulator_osd_test_char(0, 0));
+  flags.lowbatt = 1;
+  render_osd_passes();
+  TEST_ASSERT_EQUAL(0x96, simulator_osd_test_char(0, 0));
+  flags.lowbatt = 0;
+
+  // Coordinates wait for a valid position and keep the last one after.
+  show_element(OSD_GPS_COORDINATES, OSD_COORDINATES_ROWS, 0, 0);
+  render_osd_passes();
+  read_osd_row(row, 0, 0, 14);
+  TEST_ASSERT_EQUAL_STRING("\x89    ---     ", row);
+  state.position = {.lon = -1227654321, .lat = 471234567};
+  flags.gps_valid = 1;
+  render_osd_passes();
+  flags.gps_valid = 0;
+  state.position = {};
+  render_osd_passes();
+  read_osd_row(row, 0, 0, 14);
+  TEST_ASSERT_EQUAL_STRING("\x89  47.1234567", row);
+  read_osd_row(row, 0, 1, 14);
+  TEST_ASSERT_EQUAL_STRING("\x98-122.7654321", row);
+
+  profile.voltage = saved_voltage;
+  state = saved_state;
+  flags = saved_flags;
+  profile.osd = saved_osd;
+  osd_clear();
+  osd_display_reset();
+}
+
 void test_osd_element_options_and_units() {
   const auto saved_osd = profile.osd;
   const auto saved_state = state;
@@ -635,6 +919,59 @@ void test_osd_element_options_and_units() {
   TEST_ASSERT_EQUAL_STRING("0.9\x7e", distance);
   osd_format_distance(distance, 20000.0f);
   TEST_ASSERT_EQUAL_STRING(" 12\x7e", distance);
+
+  // Heading needs a GPS port; north up, the arrow points the heading.
+  const auto saved_gps = profile.serial.gps;
+  profile.serial.gps = SERIAL_PORT_INVALID;
+  state.heading = 87.0f;
+  show(OSD_HEADING, OSD_HEADING_DEGREES);
+  render_rx_link_row(row, 5);
+  TEST_ASSERT_EQUAL_STRING(" ---", row);
+  profile.serial.gps = SERIAL_PORT1;
+  render_rx_link_row(row, 5);
+  TEST_ASSERT_EQUAL_STRING("\x64" "087", row);
+  state.heading = 359.8f;
+  render_rx_link_row(row, 5);
+  TEST_ASSERT_EQUAL_STRING("\x68" "000", row);
+  // The compass bar centres the heading's mark, west to east facing north.
+  char bar[10];
+  show(OSD_HEADING, OSD_HEADING_COMPASS);
+  render_rx_link_row(bar, sizeof(bar));
+  TEST_ASSERT_EQUAL_STRING("\x1b\x1d\x1c\x1d\x18\x1d\x1c\x1d\x1a", bar);
+  state.heading = 180.0f;
+  render_rx_link_row(bar, sizeof(bar));
+  TEST_ASSERT_EQUAL_STRING("\x1a\x1d\x1c\x1d\x19\x1d\x1c\x1d\x1b", bar);
+  profile.serial.gps = saved_gps;
+
+  profile.osd.units = OSD_UNITS_METRIC;
+  state.flight_distance = 1500.0f;
+  state.ibat_drawn = 600.0f;
+  state.energy_drawn = 9.5f;
+  show(OSD_FLIGHT_DISTANCE, 0);
+  render_rx_link_row(row, 8);
+  TEST_ASSERT_EQUAL_STRING("\x71  1.5\x7d", row);
+  show(OSD_EFFICIENCY, 0);
+  render_rx_link_row(row, 8);
+  TEST_ASSERT_EQUAL_STRING(" 400\x07/\x7d", row);
+  // Too short a distance to divide by.
+  state.flight_distance = 50.0f;
+  render_rx_link_row(row, 8);
+  TEST_ASSERT_EQUAL_STRING("----\x07/\x7d", row);
+  // Per mile in imperial units.
+  profile.osd.units = OSD_UNITS_IMPERIAL;
+  state.flight_distance = 1609.344f;
+  render_rx_link_row(row, 8);
+  TEST_ASSERT_EQUAL_STRING(" 600\x07/\x7e", row);
+  // Current drawn in mAh by default, or the energy in Wh.
+  show(OSD_CURRENT_DRAWN, OSD_CURRENT_DRAWN_MAH);
+  render_rx_link_row(row, 6);
+  TEST_ASSERT_EQUAL_STRING(" 600\x07", row);
+  show(OSD_CURRENT_DRAWN, OSD_CURRENT_DRAWN_WH);
+  render_rx_link_row(row, 7);
+  TEST_ASSERT_EQUAL_STRING("9.50WH", row);
+  state.energy_drawn = 14.85f;
+  render_rx_link_row(row, 7);
+  TEST_ASSERT_EQUAL_STRING("14.8WH", row);
 
   state = saved_state;
   flags = saved_flags;

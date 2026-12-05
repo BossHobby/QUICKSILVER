@@ -669,6 +669,11 @@ static void nav_update_home(bool arming) {
     nav_vector(state.position, state.home, &state.home_distance, &state.home_bearing);
 }
 
+static void nav_update_flight_distance(float dt) {
+  if (flags.in_air && flags.gps_valid)
+    state.flight_distance += sqrtf(state.velocity.north * state.velocity.north + state.velocity.east * state.velocity.east) * dt;
+}
+
 // Earth-frame acceleration in m/s^2, north, east, up: the specific force
 // along the level forward, left and up axes, the first two turned by heading.
 static vec3_t nav_earth_accel(vec3_t force) {
@@ -1187,6 +1192,7 @@ __attribute__((noinline)) static void nav_step(uint32_t now) {
     gps.position_valid = false;
   nav_update_estimate(dt, nav_take_accel());
   nav_update_gps_valid();
+  nav_update_flight_distance(dt);
   if (gps_configured)
     nav_update_home(arming);
   else
