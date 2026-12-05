@@ -131,7 +131,6 @@ static void test_wing_angle_stick_commands_and_manual_handoff() {
 static void prepare_launch() {
   prepare(1U << AUX_AUTOLAUNCH);
   profile.wing.autolaunch.idle_throttle = 0;
-  profile.wing.autolaunch.idle_delay_ms = 0;
   state.rx_filtered.throttle = 0.5f;
   tick();
   TEST_ASSERT_EQUAL(WING_LAUNCH_WAIT, state.wing_launch_state);
@@ -148,6 +147,8 @@ static void assert_launch_stabilized() {
 
 // Specific force along accel_raw.pitch, which reads positive nose-down at rest.
 #define FORWARD_THROW (-2.0f)
+// Throw detection debounce in autolaunch.cpp.
+static constexpr uint32_t LAUNCH_DETECT_MS = 40;
 #define BACKWARD_JERK (2.0f)
 
 static void test_wing_launch_stabilizes_while_waiting_and_releases_on_switch_off() {
@@ -158,7 +159,7 @@ static void test_wing_launch_stabilizes_while_waiting_and_releases_on_switch_off
   assert_launch_stabilized();
   state.rx_filtered.throttle = 0.5f;
   tick();
-  TEST_ASSERT_EQUAL(WING_LAUNCH_IDLE_DELAY, state.wing_launch_state);
+  TEST_ASSERT_EQUAL(WING_LAUNCH_IDLE, state.wing_launch_state);
   assert_launch_stabilized();
   tick(1500);
   TEST_ASSERT_EQUAL(WING_LAUNCH_WAIT, state.wing_launch_state);
@@ -179,18 +180,12 @@ static void launch_to_active() {
   prepare_launch();
   state.GEstG = {{0.5f, 0, 0.8660254f}};
   state.accel_raw.pitch = FORWARD_THROW;
-  tick(profile.wing.autolaunch.detect_time_ms + 1);
+  tick(LAUNCH_DETECT_MS + 1);
   TEST_ASSERT_EQUAL(WING_LAUNCH_DETECTED, state.wing_launch_state);
   assert_launch_stabilized();
-  tick();
-  TEST_ASSERT_EQUAL(WING_LAUNCH_MOTOR_DELAY, state.wing_launch_state);
-  assert_launch_stabilized();
-  state.accel_raw.pitch = 0;
-  tick(); // Release starts the motor delay.
-  tick(profile.wing.autolaunch.motor_delay_ms - 1);
-  TEST_ASSERT_EQUAL(WING_LAUNCH_MOTOR_DELAY, state.wing_launch_state);
   TEST_ASSERT_EQUAL_FLOAT(MOTOR_OFF, state.output[0]);
-  tick();
+  state.accel_raw.pitch = 0;
+  tick(); // Release starts the spin-up.
   TEST_ASSERT_EQUAL(WING_LAUNCH_SPINUP, state.wing_launch_state);
   assert_launch_stabilized();
   tick(profile.wing.autolaunch.spinup_ms);
@@ -199,17 +194,35 @@ static void launch_to_active() {
   TEST_ASSERT_TRUE(state.pidoutput.pitch < 0);
 }
 
-static void test_wing_launch_motor_delay_starts_at_release() {
+static void test_wing_launch_spinup_starts_at_release() {
   prepare_launch();
   state.accel_raw.pitch = FORWARD_THROW;
-  tick(profile.wing.autolaunch.detect_time_ms + 2);
-  TEST_ASSERT_EQUAL(WING_LAUNCH_MOTOR_DELAY, state.wing_launch_state);
-  // Still in the hand: a long throw must not spend the delay.
+  tick(LAUNCH_DETECT_MS + 2);
+  TEST_ASSERT_EQUAL(WING_LAUNCH_DETECTED, state.wing_launch_state);
+  // Still in the hand: a long throw must not start the motor.
   tick(300);
-  TEST_ASSERT_EQUAL(WING_LAUNCH_MOTOR_DELAY, state.wing_launch_state);
+  TEST_ASSERT_EQUAL(WING_LAUNCH_DETECTED, state.wing_launch_state);
+  TEST_ASSERT_EQUAL_FLOAT(MOTOR_OFF, state.output[0]);
   state.accel_raw.pitch = 0;
-  tick(profile.wing.autolaunch.motor_delay_ms);
-  TEST_ASSERT_EQUAL(WING_LAUNCH_MOTOR_DELAY, state.wing_launch_state);
+  tick();
+  TEST_ASSERT_EQUAL(WING_LAUNCH_SPINUP, state.wing_launch_state);
+}
+
+// Thrown over the head from a nose-up hold, the hand keeps carrying the
+// weight after the push ends; only letting go starts the spin-up.
+static void test_wing_launch_release_waits_for_the_hand_to_let_go() {
+  prepare_launch();
+  state.GEstG = {{0.0f, -0.8660254f, 0.5f}}; // 60 degrees nose-up
+  state.accel_raw = state.GEstG;
+  tick(200);
+  TEST_ASSERT_EQUAL(WING_LAUNCH_WAIT, state.wing_launch_state);
+  state.accel_raw.pitch = state.GEstG.pitch + FORWARD_THROW;
+  tick(LAUNCH_DETECT_MS + 2);
+  TEST_ASSERT_EQUAL(WING_LAUNCH_DETECTED, state.wing_launch_state);
+  state.accel_raw.pitch = state.GEstG.pitch; // Push over, still held.
+  tick(200);
+  TEST_ASSERT_EQUAL(WING_LAUNCH_DETECTED, state.wing_launch_state);
+  state.accel_raw.pitch = 0.0f;
   tick();
   TEST_ASSERT_EQUAL(WING_LAUNCH_SPINUP, state.wing_launch_state);
 }
@@ -217,16 +230,16 @@ static void test_wing_launch_motor_delay_starts_at_release() {
 static void test_wing_launch_sustained_acceleration_counts_as_released() {
   prepare_launch();
   state.accel_raw.pitch = FORWARD_THROW;
-  tick(profile.wing.autolaunch.detect_time_ms + 2);
-  TEST_ASSERT_EQUAL(WING_LAUNCH_MOTOR_DELAY, state.wing_launch_state);
-  tick(500 + profile.wing.autolaunch.motor_delay_ms);
+  tick(LAUNCH_DETECT_MS + 2);
+  TEST_ASSERT_EQUAL(WING_LAUNCH_DETECTED, state.wing_launch_state);
+  tick(500);
   TEST_ASSERT_EQUAL(WING_LAUNCH_SPINUP, state.wing_launch_state);
 }
 
 static void test_wing_launch_rejects_short_acceleration_pulse() {
   prepare_launch();
   state.accel_raw.pitch = FORWARD_THROW;
-  tick(profile.wing.autolaunch.detect_time_ms - 1);
+  tick(LAUNCH_DETECT_MS - 1);
   state.accel_raw.pitch = 0;
   tick(1000);
   TEST_ASSERT_EQUAL(WING_LAUNCH_WAIT, state.wing_launch_state);
@@ -266,9 +279,9 @@ static void test_wing_launch_keeps_cruise_gains_until_done() {
   TEST_ASSERT_EQUAL(WING_LAUNCH_WAIT, state.wing_launch_state);
   TEST_ASSERT_EQUAL_FLOAT(profile.navigation.cruise_speed, state.airspeed);
   state.accel_raw.pitch = FORWARD_THROW;
-  tick(profile.wing.autolaunch.detect_time_ms + 2);
+  tick(LAUNCH_DETECT_MS + 2);
   state.accel_raw.pitch = 0;
-  tick(profile.wing.autolaunch.motor_delay_ms + profile.wing.autolaunch.spinup_ms + 2);
+  tick(profile.wing.autolaunch.spinup_ms + 2);
   TEST_ASSERT_EQUAL(WING_LAUNCH_ACTIVE, state.wing_launch_state);
   TEST_ASSERT_EQUAL_FLOAT(profile.navigation.cruise_speed, state.airspeed);
   tick(profile.wing.autolaunch.timeout_ms);
@@ -322,7 +335,7 @@ static void test_wing_launch_ground_abort_needs_low_throttle() {
   state.rx_filtered.roll = 0;
   state.rx_filtered.throttle = 0.5f;
   state.accel_raw.pitch = FORWARD_THROW;
-  tick(profile.wing.autolaunch.detect_time_ms + 1);
+  tick(LAUNCH_DETECT_MS + 1);
   TEST_ASSERT_EQUAL(WING_LAUNCH_ABORTED, state.wing_launch_state);
   TEST_ASSERT_FLOAT_WITHIN(0.001f, (0.5f - 0.05f) * 1.0526316f, state.throttle);
 }
@@ -432,7 +445,7 @@ static void test_wing_launch_gps_requires_launch_attitude() {
   tick(100);
   TEST_ASSERT_EQUAL(WING_LAUNCH_WAIT, state.wing_launch_state);
   state.attitude.pitch = -15.0f * DEGTORAD;
-  tick(profile.wing.autolaunch.detect_time_ms + 1);
+  tick(LAUNCH_DETECT_MS + 1);
   TEST_ASSERT_EQUAL(WING_LAUNCH_DETECTED, state.wing_launch_state);
 }
 
@@ -642,10 +655,10 @@ static void test_wing_launch_baro_max_altitude_and_gravity_free_throw() {
   flags.altitude_valid = 1;
   state.altitude = 0.0f;
   state.accel_raw.pitch = state.GEstG.pitch - 1.5f;
-  tick(profile.wing.autolaunch.detect_time_ms + 2);
-  TEST_ASSERT_EQUAL(WING_LAUNCH_MOTOR_DELAY, state.wing_launch_state);
-  state.accel_raw = state.GEstG;
-  tick(profile.wing.autolaunch.motor_delay_ms + profile.wing.autolaunch.spinup_ms + 5);
+  tick(LAUNCH_DETECT_MS + 2);
+  TEST_ASSERT_EQUAL(WING_LAUNCH_DETECTED, state.wing_launch_state);
+  state.accel_raw.pitch = 0.0f; // Free: no force along the nose.
+  tick(profile.wing.autolaunch.spinup_ms + 5);
   TEST_ASSERT_EQUAL(WING_LAUNCH_ACTIVE, state.wing_launch_state);
   state.altitude = 15.5f;
   tick();
@@ -676,7 +689,8 @@ void run_wing_safety_tests() {
   RUN_TEST(test_wing_manual_expo_softens_center_and_keeps_full_throw);
   RUN_TEST(test_wing_default_elevons_mix_roll_80_and_pitch_60);
   RUN_TEST(test_wing_launch_stabilizes_while_waiting_and_releases_on_switch_off);
-  RUN_TEST(test_wing_launch_motor_delay_starts_at_release);
+  RUN_TEST(test_wing_launch_spinup_starts_at_release);
+  RUN_TEST(test_wing_launch_release_waits_for_the_hand_to_let_go);
   RUN_TEST(test_wing_launch_sustained_acceleration_counts_as_released);
   RUN_TEST(test_wing_launch_rejects_short_acceleration_pulse);
   RUN_TEST(test_wing_launch_ignores_backward_jerk);

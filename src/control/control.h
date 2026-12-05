@@ -103,11 +103,9 @@ enum {
 };
 
 typedef enum : uint8_t {
-  WING_LAUNCH_IDLE,
-  WING_LAUNCH_IDLE_DELAY,
-  WING_LAUNCH_WAIT,
-  WING_LAUNCH_DETECTED,
-  WING_LAUNCH_MOTOR_DELAY,
+  WING_LAUNCH_IDLE,     // Spinning up to launch idle once the throttle is raised.
+  WING_LAUNCH_WAIT,     // Armed for the throw.
+  WING_LAUNCH_DETECTED, // Thrown, waiting for the hand to let go.
   WING_LAUNCH_SPINUP,
   WING_LAUNCH_ACTIVE,
   WING_LAUNCH_FINISH,

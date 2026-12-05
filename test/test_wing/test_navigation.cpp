@@ -579,14 +579,11 @@ static void test_failsafe_before_throw_disarms_without_rth() {
   TEST_ASSERT_EQUAL_FLOAT(MOTOR_OFF, state.output[0]);
 }
 
-static void test_failsafe_during_launch_delay_cannot_start_rth_motor() {
+static void test_failsafe_during_launch_throw_cannot_start_rth_motor() {
   wait_for_launch();
-  profile.wing.autolaunch.motor_delay_ms = 1000;
-  state.accel_raw.pitch = -2.0f * ACC_1G;
+  state.accel_raw.pitch = -2.0f * ACC_1G; // Still in the throwing hand.
   step(100);
-  state.accel_raw.pitch = 0.0f;
-  step();
-  TEST_ASSERT_EQUAL(WING_LAUNCH_MOTOR_DELAY, state.wing_launch_state);
+  TEST_ASSERT_EQUAL(WING_LAUNCH_DETECTED, state.wing_launch_state);
   lose_link();
   step(400);
   TEST_ASSERT_FALSE(flags.arm_state);
@@ -2334,7 +2331,7 @@ void run_wing_navigation_tests() {
   RUN_TEST(test_loiter_levels_pitch_when_baro_goes_stale);
   RUN_TEST(test_failsafe_drops_without_failsafe_rth);
   RUN_TEST(test_failsafe_before_throw_disarms_without_rth);
-  RUN_TEST(test_failsafe_during_launch_delay_cannot_start_rth_motor);
+  RUN_TEST(test_failsafe_during_launch_throw_cannot_start_rth_motor);
   RUN_TEST(test_failsafe_after_launch_spinup_can_return);
   RUN_TEST(test_navigation_takes_over_when_the_launch_climb_ends);
   RUN_TEST(test_failsafe_rth_preserves_throttle_during_handoff);

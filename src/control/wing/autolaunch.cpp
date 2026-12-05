@@ -14,8 +14,10 @@
 #include "util/util.h"
 
 static constexpr uint32_t WING_LAUNCH_IDLE_SPINUP_MS = 1500;
+static constexpr uint32_t WING_LAUNCH_DETECT_MS = 40; // debounces the throw
 static constexpr float WING_LAUNCH_GPS_MAX_PITCH = 45.0f * DEGTORAD;
 static constexpr uint32_t WING_LAUNCH_MAX_THROW_MS = 500;
+static constexpr float WING_LAUNCH_RELEASE_ACCEL = 0.3f; // g along the nose
 
 typedef enum : uint8_t {
   LAUNCH_ALT_NONE,
@@ -27,7 +29,6 @@ static struct {
   uint32_t state_start_ms;
   uint32_t detect_start_ms;
   uint32_t detected_ms;
-  uint32_t release_ms; // 0 while the throw is still accelerating.
   float throttle_start;
   float takeoff_altitude;
   launch_alt_source_t takeoff_altitude_source;
@@ -57,9 +58,8 @@ static void wing_launch_set_state(wing_launch_state_t next_state) {
   }
   if (next_state == WING_LAUNCH_DETECTED) {
     launch.detected_ms = launch.state_start_ms;
-    launch.release_ms = 0;
   }
-  if (next_state == WING_LAUNCH_MOTOR_DELAY || next_state == WING_LAUNCH_ACTIVE) {
+  if (next_state == WING_LAUNCH_DETECTED || next_state == WING_LAUNCH_ACTIVE) {
     if (flags.altitude_valid) {
       launch.takeoff_altitude = state.altitude;
       launch.takeoff_altitude_source = LAUNCH_ALT_BARO;
@@ -117,6 +117,14 @@ static float wing_launch_ramp(float start, float end, uint32_t elapsed_ms, uint1
 
 static bool wing_launch_throw_accelerating() {
   return wing_launch_forward_accel() > profile.wing.autolaunch.accel_threshold * ACC_1G;
+}
+
+// The accelerometer reads every force but gravity. In the hand that is the
+// grip carrying the weight and pushing; free, only drag and the idle
+// propeller remain, so the raw reading along the nose falls near zero at any
+// attitude. Gravity stays in on purpose: a wing held nose-up still reads it.
+static bool wing_launch_released() {
+  return -state.accel_raw.pitch < WING_LAUNCH_RELEASE_ACCEL * ACC_1G;
 }
 
 static bool wing_launch_detected() {
@@ -202,44 +210,27 @@ float wing_autolaunch_throttle() {
   }
   switch (state.wing_launch_state) {
   case WING_LAUNCH_IDLE:
-    if (state.rx_filtered.throttle < THROTTLE_SAFETY) {
-      return 0.0f;
-    }
-    if (profile.wing.autolaunch.idle_delay_ms > 0 || profile.wing.autolaunch.idle_throttle > 0.0f) {
-      wing_launch_set_state(WING_LAUNCH_IDLE_DELAY);
-    } else {
-      wing_launch_set_state(WING_LAUNCH_WAIT);
-    }
-    return 0.0f;
-
-  case WING_LAUNCH_IDLE_DELAY: {
+    // Raising the throttle spins the motor up to launch idle before the
+    // throw is armed; lowering it starts over.
     if (state.rx_filtered.throttle < THROTTLE_SAFETY) {
       wing_launch_set_state(WING_LAUNCH_IDLE);
       return 0.0f;
     }
-    const uint32_t idle_wait_ms = profile.wing.autolaunch.idle_delay_ms + (profile.wing.autolaunch.idle_throttle > 0.0f ? WING_LAUNCH_IDLE_SPINUP_MS : 0);
-    if (elapsed_ms >= idle_wait_ms) {
+    if (profile.wing.autolaunch.idle_throttle <= 0.0f || elapsed_ms >= WING_LAUNCH_IDLE_SPINUP_MS) {
       wing_launch_set_state(WING_LAUNCH_WAIT);
     }
-    if (profile.wing.autolaunch.idle_throttle <= 0.0f) {
-      return 0.0f;
-    }
-    if (elapsed_ms <= profile.wing.autolaunch.idle_delay_ms) {
-      return 0.0f;
-    }
-    return wing_launch_ramp(0.0f, profile.wing.autolaunch.idle_throttle, elapsed_ms - profile.wing.autolaunch.idle_delay_ms, WING_LAUNCH_IDLE_SPINUP_MS);
-  }
+    return wing_launch_ramp(0.0f, profile.wing.autolaunch.idle_throttle, elapsed_ms, WING_LAUNCH_IDLE_SPINUP_MS);
+
   case WING_LAUNCH_WAIT: {
     if (state.rx_filtered.throttle < THROTTLE_SAFETY) {
       wing_launch_set_state(WING_LAUNCH_IDLE);
       return 0.0f;
     }
-    const bool detected = wing_launch_detected();
-    if (detected) {
+    if (wing_launch_detected()) {
       if (launch.detect_start_ms == 0) {
         launch.detect_start_ms = now_ms;
       }
-      if (now_ms - launch.detect_start_ms >= profile.wing.autolaunch.detect_time_ms) {
+      if (now_ms - launch.detect_start_ms >= WING_LAUNCH_DETECT_MS) {
         wing_launch_set_state(WING_LAUNCH_DETECTED);
       }
     } else {
@@ -248,21 +239,13 @@ float wing_autolaunch_throttle() {
     return profile.wing.autolaunch.idle_throttle;
   }
   case WING_LAUNCH_DETECTED:
-    wing_launch_set_state(WING_LAUNCH_MOTOR_DELAY);
-    return profile.wing.autolaunch.idle_throttle;
-
-  case WING_LAUNCH_MOTOR_DELAY:
     if (wing_launch_abort_allowed(now_ms)) {
       wing_launch_set_state(WING_LAUNCH_ABORTED);
       return 0.0f;
     }
-    // The delay clears the throwing hand, so it starts at release: when the
-    // throw stops accelerating, or after a capped throw duration.
-    if (launch.release_ms == 0 &&
-        (!wing_launch_throw_accelerating() || now_ms - launch.detected_ms >= WING_LAUNCH_MAX_THROW_MS)) {
-      launch.release_ms = now_ms;
-    }
-    if (launch.release_ms != 0 && now_ms - launch.release_ms >= profile.wing.autolaunch.motor_delay_ms) {
+    // Spin-up starts at release, when the hand's force leaves the airframe,
+    // or after a capped throw duration; the ramp clears the throwing hand.
+    if (wing_launch_released() || now_ms - launch.detected_ms >= WING_LAUNCH_MAX_THROW_MS) {
       launch.throttle_start = profile.wing.autolaunch.idle_throttle;
       wing_launch_set_state(WING_LAUNCH_SPINUP);
     }

@@ -221,14 +221,12 @@ static const char *osd_wing_autolaunch_message(void) {
 
   switch (launch_state) {
   case WING_LAUNCH_IDLE:
-  case WING_LAUNCH_IDLE_DELAY:
     return "LAUNCH: GET READY";
 
   case WING_LAUNCH_WAIT:
     return "LAUNCH: THROW";
 
   case WING_LAUNCH_DETECTED:
-  case WING_LAUNCH_MOTOR_DELAY:
     return "LAUNCH: DETECTED";
 
   case WING_LAUNCH_SPINUP:

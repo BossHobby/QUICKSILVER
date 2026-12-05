@@ -2270,24 +2270,9 @@ TickType_t osd_display() {
         launch->velocity_threshold = osd_menu_adjust_float(launch->velocity_threshold, 0.5, 0, 50);
       }
 
-      osd_menu_select(2, OSD_AUTO, "DETECT TIME MS");
-      if (osd_menu_select_int(21, OSD_AUTO, launch->detect_time_ms, 5)) {
-        launch->detect_time_ms = osd_menu_adjust_int(launch->detect_time_ms, 10, 0, 1000);
-      }
-
       osd_menu_select(2, OSD_AUTO, "IDLE THROTTLE");
       if (osd_menu_select_float(21, OSD_AUTO, launch->idle_throttle, 5, 2)) {
         launch->idle_throttle = osd_menu_adjust_float(launch->idle_throttle, 0.01, 0, 1);
-      }
-
-      osd_menu_select(2, OSD_AUTO, "IDLE DELAY MS");
-      if (osd_menu_select_int(21, OSD_AUTO, launch->idle_delay_ms, 5)) {
-        launch->idle_delay_ms = osd_menu_adjust_int(launch->idle_delay_ms, 50, 0, 10000);
-      }
-
-      osd_menu_select(2, OSD_AUTO, "MOTOR DELAY MS");
-      if (osd_menu_select_int(21, OSD_AUTO, launch->motor_delay_ms, 5)) {
-        launch->motor_delay_ms = osd_menu_adjust_int(launch->motor_delay_ms, 50, 0, 5000);
       }
 
       osd_menu_select(2, OSD_AUTO, "SPINUP MS");
@@ -2295,7 +2280,6 @@ TickType_t osd_display() {
         launch->spinup_ms = osd_menu_adjust_int(launch->spinup_ms, 50, 0, 5000);
       }
 
-      // PAGE 2
       osd_menu_select(2, OSD_AUTO, "LAUNCH THROTTLE");
       if (osd_menu_select_float(21, OSD_AUTO, launch->throttle, 5, 2)) {
         launch->throttle = osd_menu_adjust_float(launch->throttle, 0.01, 0, 1);
@@ -2311,6 +2295,7 @@ TickType_t osd_display() {
         launch->min_time_ms = osd_menu_adjust_int(launch->min_time_ms, 100, 0, 10000);
       }
 
+      // PAGE 2
       osd_menu_select(2, OSD_AUTO, "TIMEOUT MS");
       if (osd_menu_select_int(21, OSD_AUTO, launch->timeout_ms, 5)) {
         launch->timeout_ms = osd_menu_adjust_int(launch->timeout_ms, 100, 0, 30000);

@@ -618,9 +618,6 @@ typedef struct {
   float throttle;
   float pitch_angle;
   float stick_deadband;
-  uint16_t detect_time_ms;
-  uint16_t idle_delay_ms;
-  uint16_t motor_delay_ms;
   uint16_t spinup_ms;
   uint16_t min_time_ms;
   uint16_t timeout_ms;
@@ -636,9 +633,6 @@ typedef struct {
   MEMBER(throttle, float)                \
   MEMBER(pitch_angle, float)             \
   MEMBER(stick_deadband, float)          \
-  MEMBER(detect_time_ms, uint16_t)       \
-  MEMBER(idle_delay_ms, uint16_t)        \
-  MEMBER(motor_delay_ms, uint16_t)       \
   MEMBER(spinup_ms, uint16_t)            \
   MEMBER(min_time_ms, uint16_t)          \
   MEMBER(timeout_ms, uint16_t)           \
