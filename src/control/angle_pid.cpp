@@ -26,6 +26,7 @@ HOT_CODE float angle_pid(int x) {
   // Navigation targets arrive slower than the control loop. Differentiate
   // measured rotation during navigation or autolaunch so target steps cannot kick the D term.
   const bool nav_active = state.nav_state >= NAV_STATE_CLIMB ||
+                          flags.failsafe_hold ||
                           state.wing_nav_state != WING_NAV_INACTIVE ||
                           (flags.arm_state && flags.wing_launch_available && state.wing_launch_state < WING_LAUNCH_DONE);
   const float derivative = nav_active

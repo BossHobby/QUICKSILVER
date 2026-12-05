@@ -21,13 +21,17 @@ static turtle_mode_stage_t turtle_state = TURTLE_STAGE_IDLE;
 static uint32_t turtle_time = 0;
 static uint8_t turtle_axis = 0;
 static uint8_t turtle_dir = 0;
+static uint8_t last_armed_state_turtle = 0;
 
 COLD_CODE void turtle_mode_start() {
   if (!profile_outputs_use_protocol(OUTPUT_PROTOCOL_DSHOT)) {
     return;
   }
 
-  if (flags.on_ground && turtle_state == TURTLE_STAGE_IDLE) {
+  // Only while disarmed: the sequence starts on the arming edge, and a
+  // sequence that ended while armed must stay not ready so arming latches the
+  // arm switch instead of handing an inverted quad to the mixer.
+  if (!flags.arm_state && flags.on_ground && turtle_state == TURTLE_STAGE_IDLE) {
     if (state.GEstG.yaw < 0) {
       // only enable turtle if we are onground
       flags.turtle_ready = 1;
@@ -50,11 +54,12 @@ COLD_CODE static void turtle_mode_step() {
   flags.turtle = 1;
 
   if (
-      !flags.turtle_ready ||    // turtle was canceled
-      state.GEstG.yaw > 0.5f || // quad was flipped
-      !flags.arm_state          // quad was disarmed
+      !flags.turtle_ready ||        // turtle was canceled
+      state.GEstG.yaw > 0.5f ||     // quad was flipped
+      !flags.arm_state ||           // quad was disarmed
+      flags.failsafe ||             // link lost or failsafe engaged
+      flags.failsafe_signal_lost
   ) {
-    // quad was flipped
     turtle_state = TURTLE_STAGE_EXIT;
   }
 
@@ -108,6 +113,7 @@ COLD_CODE static void turtle_mode_step() {
 
   case TURTLE_STAGE_EXIT:
     motor_set_direction(MOTOR_FORWARD);
+    state.rx_override = {};
     flags.controls_override = 0;
     flags.motortest_override = 0;
     turtle_state = TURTLE_STAGE_IDLE;
@@ -123,6 +129,9 @@ void turtle_mode_update() {
     return;
   }
 
+  const uint8_t prev_armed = last_armed_state_turtle;
+  last_armed_state_turtle = flags.arm_state;
+
   if (turtle_state != TURTLE_STAGE_IDLE) {
     turtle_mode_step();
     return;
@@ -130,14 +139,9 @@ void turtle_mode_update() {
   flags.turtle = 0;
 
   // quad was just armed and upside down, begin the turtle sequence
-  static uint8_t last_armed_state_turtle = 0;
-  if (flags.arm_state != last_armed_state_turtle) {
-    last_armed_state_turtle = flags.arm_state;
-
-    // quad was just armed and upside down, begin the turtle sequence
-    if (flags.turtle_ready && flags.arm_state && (state.GEstG.yaw < 0)) {
-      motor_set_direction(MOTOR_REVERSE);
-      turtle_state = TURTLE_STAGE_START;
-    }
+  if (flags.arm_state != prev_armed && flags.turtle_ready && flags.arm_state && (state.GEstG.yaw < 0)) {
+    motor_set_direction(MOTOR_REVERSE);
+    turtle_state = TURTLE_STAGE_START;
+    turtle_mode_step();
   }
 }

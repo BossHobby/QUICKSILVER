@@ -52,8 +52,9 @@ static void output_set_slot(uint8_t index, const profile_output_t *output, float
     return;
   }
 
-  if (value == MOTOR_OFF && output->protocol != OUTPUT_PROTOCOL_PWM) {
-    motor_set(output->target_output, MOTOR_OFF);
+  // MOTOR_OFF is no pulse width: a PWM output stops like an inactive one.
+  if (value == MOTOR_OFF) {
+    output_stop_slot(index, output);
     return;
   }
 
