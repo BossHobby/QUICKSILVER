@@ -90,7 +90,7 @@ static vec3_t input_get_expo() {
 }
 
 static float calc_bf_rates(const uint32_t axis, float rc, float expo) {
-  const float rc_abs = fabs(rc);
+  const float rc_abs = fabsf(rc);
 
   if (expo) {
     rc = rc * pow3(rc_abs) * expo + rc * (1 - expo);
@@ -118,7 +118,7 @@ static float calc_sw_rates(const uint32_t axis, float rc, float expo) {
 }
 
 static float calc_actual_rates(const uint32_t axis, float rc, float expo) {
-  const float rc_abs = fabs(rc);
+  const float rc_abs = fabsf(rc);
   const float rate_expo = rc_abs * (pow5(rc) * expo + rc * (1 - expo));
   const float center_sensitivity = profile_current_rates()->rate[ACTUAL_CENTER_SENSITIVITY].axis[axis];
   const float max_rate = profile_current_rates()->rate[ACTUAL_MAX_RATE].axis[axis];

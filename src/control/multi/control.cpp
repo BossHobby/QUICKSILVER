@@ -21,7 +21,7 @@
 
 // Blend from automatic to pilot throttle so a low stick cannot drop the craft
 // the instant control is handed back.
-#define THROTTLE_HANDBACK_TIME_US 500000U
+static constexpr uint32_t THROTTLE_HANDBACK_TIME_US = 500000U;
 
 static struct {
   bool automatic; // previous throttle came from navigation
@@ -187,7 +187,7 @@ motor_test_t motor_test = {
 static float control_pilot_throttle(void) {
   if (!rx_aux_on(AUX_IDLE_UP)) {
     if (state.rx_filtered.throttle < 0.05f) {
-      return 0;
+      return 0.0f;
     }
     return (input_throttle_calc(state.rx_filtered.throttle) - 0.05f) * 1.05623158f;
   }
@@ -261,7 +261,7 @@ HOT_CODE void control() {
   control_update_arming();
 
   if (flags.arm_state == 0) {
-    state.throttle = 0;
+    state.throttle = 0.0f;
     flags.in_air = 0;
     handback = {};
   } else {
@@ -281,8 +281,8 @@ HOT_CODE void control() {
 #endif
   } else if (!flags.arm_state || control_failsafe_active() || (state.throttle < 0.001f)) {
     flags.on_ground = 1;
-    state.throttle = 0;
-    state.thrsum = 0;
+    state.throttle = 0.0f;
+    state.thrsum = 0.0f;
     motor_set_all(MOTOR_OFF);
   } else {
     flags.on_ground = 0;

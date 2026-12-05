@@ -47,7 +47,7 @@ static filter_t<> rover_rate_throttle_filter;
 
 motor_test_t motor_test = {
     .active = 0,
-    .value = {0.0f, 0.0f, 0.0f, 0.0f},
+    .value = {0.0f},
 };
 
 static rover_steer_mode_t rover_active_steer_mode() {
