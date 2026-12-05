@@ -20,6 +20,7 @@ static uint16_t dshot_packet[DSHOT_OUTPUT_MAX];
 static uint32_t dshot_motor_mask = 0;
 
 static motor_direction_t motor_dir = MOTOR_FORWARD;
+static motor_direction_t requested_dir = MOTOR_FORWARD;
 static bool dir_change_done = true;
 
 static bool dshot_motor_slot_active(uint32_t slot) {
@@ -123,8 +124,12 @@ COLD_CODE static void dshot_handle_dir_change() {
   }
 
   case DIR_CHANGE_STOP:
-    dir_change_done = true;
     state = DIR_CHANGE_START;
+    if (requested_dir != motor_dir) {
+      motor_dir = requested_dir;
+    } else {
+      dir_change_done = true;
+    }
     break;
   }
 }
@@ -158,6 +163,8 @@ static uint16_t dshot_encode_motor_value(float value) {
 void motor_dshot_init() {
   dshot_motor_mask = 0;
   motor_dir = MOTOR_FORWARD;
+  requested_dir = MOTOR_FORWARD;
+  dir_change_done = true;
   for (uint32_t i = 0; i < DSHOT_OUTPUT_MAX; i++) {
     if (dshot_motor_slot_active(i))
       dshot_motor_mask |= 1U << i;
@@ -180,6 +187,7 @@ void motor_dshot_write(float *values) {
 }
 
 void motor_dshot_set_direction(motor_direction_t dir) {
+  requested_dir = dir;
   if (dir_change_done) {
     motor_dir = dir;
     dir_change_done = false;

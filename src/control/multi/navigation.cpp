@@ -960,10 +960,11 @@ static void nav_update_land(float dt, uint32_t now_ms) {
   nav_update_altitude_control_above(state.altitude - LAND_TARGET_DEPTH, dt, 0.0f, rate, throttle_floor);
 
   // Earth-frame acceleration has the same magnitude as the body-frame
-  // specific force less gravity.
+  // specific force less gravity. Read the Flight-rate filtered specific force
+  // rather than a single 100 Hz raw sample so rotor vibration does not alias.
   const float accel_gain = dt / (LAND_ACCEL_FILTER_TIME + dt);
   for (uint32_t i = 0; i < 3; i++) {
-    const float accel = (state.accel_raw.axis[i] - state.GEstG.axis[i]) / ACC_1G * GRAVITY;
+    const float accel = (state.accel.axis[i] - state.GEstG.axis[i]) / ACC_1G * GRAVITY;
     guide.land.accel.axis[i] += accel_gain * (accel - guide.land.accel.axis[i]);
   }
 
@@ -1051,8 +1052,10 @@ static void nav_update_land(float dt, uint32_t now_ms) {
     // Wind the trim down toward the floor, until the accelerometer answers.
     const float trim_min = throttle_floor * nav_tilt() - nav_hover_throttle();
     const float trim = MAX(nav_alt.integral - LAND_WIND_DOWN_RATE * guide.land.hover * dt, trim_min);
-    guide.land.wound += nav_alt.integral - trim;
-    nav_alt.integral = trim;
+    if (trim < nav_alt.integral) {
+      guide.land.wound += nav_alt.integral - trim;
+      nav_alt.integral = trim;
+    }
   }
   if (guide.land.landed >= LAND_DETECT_TIME || guide.land.grounded >= LAND_DETECT_TIME) {
     nav_route.complete = true;
@@ -1268,10 +1271,13 @@ static void nav_update_control(float dt) {
     if (!nav_takeoff_abort_window()) {
       guide.takeoff.sticks_abort = false;
     } else if (nav_takeoff_sticks_moved(now_ms)) {
-      if (nav_takeoff_on_ground())
+      if (nav_takeoff_on_ground()) {
         nav_abort();
-      else
+      } else {
         nav_stop();
+        // Taking manual control back revokes guided authority until the mission switch cycles.
+        nav.guided_granted = false;
+      }
       return;
     }
   }
@@ -1536,8 +1542,9 @@ static void nav_update_request() {
 // gives up; commands cannot restart it. A takeoff finishes its climb first.
 static bool nav_guided_ready() {
   const bool failed = state.nav_state == NAV_STATE_NAV_FAILED || state.nav_state == NAV_STATE_HEADING_FAILED;
+  const bool guided = state.nav_state >= NAV_STATE_CLIMB && state.nav_state != NAV_STATE_POSHOLD;
   return nav.guided_granted && !rx_aux_on(AUX_RETURN_TO_HOME) && !flags.failsafe && !failed && !nav_taking_off() &&
-         (state.nav_state >= NAV_STATE_CLIMB || (nav_airborne() && nav_can_start()));
+         (guided || (nav_airborne() && nav_can_start()));
 }
 
 static void nav_guided_fly(const mission_waypoint_t &target) {

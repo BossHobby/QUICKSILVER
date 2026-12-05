@@ -179,9 +179,10 @@ static inline vec3_t pid_should_enable_iterm_vec() {
     return (vec3_t){{1.0f, 1.0f, 1.0f}};
   }
 
-  if (fabsf(state.setpoint.roll) > 0.1f ||
-      fabsf(state.setpoint.pitch) > 0.1f ||
-      fabsf(state.setpoint.yaw) > 0.1f) {
+  if (!flags.controls_override &&
+      (fabsf(state.rx_filtered.roll) > 0.1f ||
+       fabsf(state.rx_filtered.pitch) > 0.1f ||
+       fabsf(state.rx_filtered.yaw) > 0.1f)) {
     stick_movement = true;
   }
 
@@ -261,7 +262,7 @@ HOT_CODE void pid_calc() {
   const vec3_t current_ki = scaled_rates.ki * (state.looptime * pid_speed_compensation);
   const vec3_t current_kd = scaled_rates.kd * (state.looptime_inverse * pid_speed_compensation);
   const vec3_t iterm_enable = pid_should_enable_iterm_vec();
-  const float iterm_decay = 1.0f - state.looptime / ITERM_DECAY_TIME;
+  const float iterm_decay = MAX(0.0f, 1.0f - state.looptime / ITERM_DECAY_TIME);
   const vec3_t iterm_windup = pid_compute_iterm_windup_vec(&pid_output);
 
   vec3_t dterm;

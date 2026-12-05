@@ -42,6 +42,8 @@ static constexpr float RATE_SETTLED = 0.02f;           // m/s, a shaped rate thi
 static constexpr float VEL_AWAY_DECAY_RATE = 2.0f;     // per second, integral decay while moving away
 static constexpr float COMMAND_TIME_CONSTANT = 0.15f;  // seconds, smooth GPS-driven tilt changes
 static constexpr float MIN_ANGLE_AUTHORITY = 0.25f;    // share of the tilt limit without heading confidence
+// Stay within nav_tilt()'s 60-degree throttle compensation ceiling and below FAILSAFE_CRASH_MIN_TILT.
+static constexpr float NAV_MAX_ANGLE = 60.0f;          // degrees
 
 // Along-track velocity gains at cruise speed, relative to VEL_KP and VEL_KI,
 // ramped in between the two speeds. Slow flight and cross-track keep the full
@@ -251,7 +253,7 @@ void nav_update_velocity_control(vec2_t request, bool moving_away, float authori
   if (moving_away)
     horizontal.integral *= expf(-VEL_AWAY_DECAY_RATE * dt);
   const float authority = authority_scale * (MIN_ANGLE_AUTHORITY + (1.0f - MIN_ANGLE_AUTHORITY) * state.heading_confidence);
-  const float max_angle = MAX(profile.rate.level_max_angle, 0.0f) * DEGTORAD * authority;
+  const float max_angle = constrain(profile.rate.level_max_angle, 0.0f, NAV_MAX_ANGLE) * DEGTORAD * authority;
 
   // At cruise speed, the exact speed matters less than a steady one. Scale the
   // along-track gains down there; cross-track and slow flight keep them.

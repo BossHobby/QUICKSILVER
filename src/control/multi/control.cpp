@@ -12,6 +12,7 @@
 #include "control/rates.h"
 #include "core/profile.h"
 #include "driver/motor.h"
+#include "driver/servo.h"
 #include "driver/time.h"
 #include "util/util.h"
 
@@ -21,7 +22,7 @@
 
 // Blend from automatic to pilot throttle so a low stick cannot drop the craft
 // the instant control is handed back.
-#define THROTTLE_HANDBACK_TIME_US 500000U
+static constexpr uint32_t THROTTLE_HANDBACK_TIME_US = 500000U;
 
 static struct {
   bool automatic; // previous throttle came from navigation
@@ -32,6 +33,22 @@ static struct {
 
 static bool control_navigation_active(void) {
   return flags.controls_override && (state.nav_state >= NAV_STATE_CLIMB || flags.failsafe_hold);
+}
+
+static float horizon_angle_fade(void) {
+  const float inclination_roll = fabsf(state.attitude.roll * RADTODEG);
+  const float inclination_pitch = fabsf(state.attitude.pitch * RADTODEG);
+  const float inclination_max = MAX(inclination_roll, inclination_pitch);
+  if (inclination_max <= HORIZON_ANGLE_TRANSITION) {
+    return inclination_max / HORIZON_ANGLE_TRANSITION;
+  }
+  return 1.0f;
+}
+
+static float horizon_fade(float stick, float angle_fade) {
+  const float deflection = fabsf(stick);
+  const float stick_fade = deflection <= HORIZON_STICK_TRANSITION ? deflection / HORIZON_STICK_TRANSITION : 1.0f;
+  return stick_fade * (1.0f - HORIZON_SLIDER) + HORIZON_SLIDER * angle_fade;
 }
 
 static void control_flight_mode() {
@@ -66,98 +83,32 @@ static void control_flight_mode() {
         .yaw = state.GEstG.yaw * rates.yaw,
     };
 
-    if (rx_aux_on(AUX_RACEMODE) && !rx_aux_on(AUX_HORIZON)) {
-      if (state.GEstG.yaw < 0) {
-        state.setpoint.roll = rates.roll;
+    const bool racemode = rx_aux_on(AUX_RACEMODE);
+    const bool horizon = rx_aux_on(AUX_HORIZON);
+
+    if (racemode || horizon) {
+      if (state.GEstG.yaw < 0.0f) {
+        angle_pid_reset();
+        state.setpoint = rates;
+      } else if (racemode && !horizon) {
+        state.setpoint.roll = angle_pid(0) + yaw_error.roll;
         state.setpoint.pitch = rates.pitch;
-
-        state.error.roll = rates.roll - state.gyro.roll;
-        state.error.pitch = rates.pitch - state.gyro.pitch;
-      } else {
-        state.setpoint.roll = angle_pid(0) + yaw_error.axis[0];
-        state.error.roll = state.setpoint.roll - state.gyro.roll;
-
+        state.setpoint.yaw = yaw_error.yaw;
+      } else if (racemode && horizon) {
+        const float angle_fade = horizon_angle_fade();
+        const float fade = horizon_fade(state.rx_filtered.roll, angle_fade);
+        state.setpoint.roll = (angle_pid(0) + yaw_error.roll) * (1.0f - fade) + fade * rates.roll;
         state.setpoint.pitch = rates.pitch;
-        state.error.pitch = rates.pitch - state.gyro.pitch;
-      }
-      state.setpoint.yaw = rates.yaw;
-      state.error.yaw = yaw_error.axis[2] - state.gyro.yaw;
-
-    } else if (rx_aux_on(AUX_RACEMODE) && rx_aux_on(AUX_HORIZON)) {
-      float inclinationRoll = state.attitude.roll * RADTODEG;
-      float inclinationPitch = state.attitude.pitch * RADTODEG;
-      float inclinationMax;
-      if (fabsf(inclinationRoll) >= fabsf(inclinationPitch)) {
-        inclinationMax = fabsf(inclinationRoll);
+        state.setpoint.yaw = yaw_error.yaw * (1.0f - angle_fade) + angle_fade * rates.yaw;
       } else {
-        inclinationMax = fabsf(inclinationPitch);
-      }
-      float angleFade;
-      if (inclinationMax <= HORIZON_ANGLE_TRANSITION) {
-        angleFade = inclinationMax / HORIZON_ANGLE_TRANSITION;
-      } else {
-        angleFade = 1;
-      }
-      float stickFade;
-      float deflection = fabsf(state.rx_filtered.roll);
-      if (deflection <= HORIZON_STICK_TRANSITION) {
-        stickFade = deflection / HORIZON_STICK_TRANSITION;
-      } else {
-        stickFade = 1;
-      }
-      float fade = (stickFade * (1 - HORIZON_SLIDER)) + (HORIZON_SLIDER * angleFade);
-
-      if (state.GEstG.yaw < 0) {
-        state.setpoint.roll = rates.roll;
-        state.setpoint.pitch = rates.pitch;
-        state.error.roll = rates.roll - state.gyro.roll;
-        state.error.pitch = rates.pitch - state.gyro.pitch;
-      } else {
-        state.setpoint.roll = (angle_pid(0) + yaw_error.axis[0]) * (1.0f - fade) + fade * (rates.roll);
-        state.error.roll = state.setpoint.roll - state.gyro.roll;
-        state.setpoint.pitch = rates.pitch;
-        state.error.pitch = rates.pitch - state.gyro.pitch;
-      }
-
-      state.setpoint.yaw = rates.yaw;
-      state.error.yaw = yaw_error.axis[2] - state.gyro.yaw;
-
-    } else if (!rx_aux_on(AUX_RACEMODE) && rx_aux_on(AUX_HORIZON)) {
-      for (int i = 0; i <= 1; i++) {
-        float inclinationRoll = state.attitude.roll * RADTODEG;
-        float inclinationPitch = state.attitude.pitch * RADTODEG;
-        float inclinationMax;
-        if (fabsf(inclinationRoll) >= fabsf(inclinationPitch)) {
-          inclinationMax = fabsf(inclinationRoll);
-        } else {
-          inclinationMax = fabsf(inclinationPitch);
+        const float angle_fade = horizon_angle_fade();
+        for (int i = 0; i <= 1; i++) {
+          const float fade = horizon_fade(state.rx_filtered.axis[i], angle_fade);
+          state.setpoint.axis[i] = (angle_pid(i) + yaw_error.axis[i]) * (1.0f - fade) + fade * rates.axis[i];
         }
-        float angleFade;
-        if (inclinationMax <= HORIZON_ANGLE_TRANSITION) {
-          angleFade = inclinationMax / HORIZON_ANGLE_TRANSITION;
-        } else {
-          angleFade = 1;
-        }
-        float stickFade;
-        float deflection = fabsf(state.rx_filtered.axis[i]);
-        if (deflection <= HORIZON_STICK_TRANSITION) {
-          stickFade = deflection / HORIZON_STICK_TRANSITION;
-        } else {
-          stickFade = 1;
-        }
-        float fade = (stickFade * (1 - HORIZON_SLIDER)) + (HORIZON_SLIDER * angleFade);
-
-        if (state.GEstG.yaw < 0) {
-          state.setpoint.axis[i] = rates.axis[i];
-          state.error.axis[i] = rates.axis[i] - state.gyro.axis[i];
-        } else {
-          state.setpoint.axis[i] = (angle_pid(i) + yaw_error.axis[i]) * (1.0f - fade) + fade * (rates.axis[i]);
-          state.error.axis[i] = state.setpoint.axis[i] - state.gyro.axis[i];
-        }
+        state.setpoint.yaw = yaw_error.yaw * (1.0f - angle_fade) + angle_fade * rates.yaw;
       }
-      state.setpoint.yaw = rates.yaw;
-      state.error.yaw = yaw_error.axis[2] - state.gyro.yaw;
-
+      state.error = state.setpoint - state.gyro;
     } else {
       for (uint32_t i = 0; i < 3; i++) {
         state.setpoint.axis[i] = angle_pid(i) + yaw_error.axis[i];
@@ -165,13 +116,9 @@ static void control_flight_mode() {
       }
     }
   } else {
-    state.setpoint.roll = rates.roll;
-    state.setpoint.pitch = rates.pitch;
-    state.setpoint.yaw = rates.yaw;
-
-    state.error.roll = state.setpoint.roll - state.gyro.roll;
-    state.error.pitch = state.setpoint.pitch - state.gyro.pitch;
-    state.error.yaw = state.setpoint.yaw - state.gyro.yaw;
+    angle_pid_reset();
+    state.setpoint = rates;
+    state.error = state.setpoint - state.gyro;
   }
 }
 
@@ -185,14 +132,15 @@ motor_test_t motor_test = {
 };
 
 static float control_pilot_throttle(void) {
-  if (!rx_aux_on(AUX_IDLE_UP)) {
-    if (state.rx_filtered.throttle < 0.05f) {
-      return 0;
-    }
-    return (input_throttle_calc(state.rx_filtered.throttle) - 0.05f) * 1.05623158f;
-  }
   if (flags.controls_override) {
     return state.rx_filtered.throttle;
+  }
+  if (!rx_aux_on(AUX_IDLE_UP)) {
+    if (state.rx_filtered.throttle < 0.05f) {
+      return 0.0f;
+    }
+    const float linear = (state.rx_filtered.throttle - 0.05f) * (1.0f / 0.95f);
+    return input_throttle_calc(constrain(linear, 0.0f, 1.0f));
   }
   return (float)IDLE_THR + input_throttle_calc(state.rx_filtered.throttle) * (1.0f - (float)IDLE_THR);
 }
@@ -235,55 +183,60 @@ HOT_CODE void control() {
     turtle_mode_cancel();
   }
 
+  control_failsafe_update();
+  control_update_arming();
   turtle_mode_update();
 
   bool motortest_usb = false;
   if (flags.usb_active && motor_test.active) {
-    flags.arm_state = 1;
-    flags.on_ground = 0;
     flags.motortest_override = 1;
     flags.controls_override = 0;
     motortest_usb = true;
-  } else if (flags.arm_state && rx_aux_on(AUX_MOTOR_TEST)) {
+  } else if (flags.arm_state && !flags.failsafe && !flags.failsafe_signal_lost && rx_aux_on(AUX_MOTOR_TEST)) {
     flags.motortest_override = 1;
     flags.controls_override = 0;
   } else if (!flags.turtle) {
     flags.motortest_override = 0;
   }
 
-  control_failsafe_update();
   if (flags.controls_override) {
     state.rx_filtered = state.rx_override;
   }
 
-  control_flight_mode();
-  pid_calc();
-  control_update_arming();
-
   if (flags.arm_state == 0) {
-    state.throttle = 0;
+    state.throttle = 0.0f;
     flags.in_air = 0;
     handback = {};
+    motor_mixer_reset();
   } else {
     state.throttle = control_throttle_input();
 
-    if ((state.rx_filtered.throttle > THROTTLE_SAFETY) && (flags.in_air == 0)) {
+    if (!flags.motortest_override && !flags.turtle && (state.rx_filtered.throttle > THROTTLE_SAFETY) && (flags.in_air == 0)) {
       flags.in_air = 1;
     }
   }
 
+  control_flight_mode();
+  pid_calc();
+
   if (flags.motortest_override) {
+    if (!flags.arm_state) {
+      flags.on_ground = 1;
+    }
     motor_test_calc(motortest_usb);
 #ifndef NOMOTORS
-    output_activate_count(MULTI_MOTOR_COUNT);
     output_finalize_motor_values();
     output_write_values();
 #endif
-  } else if (!flags.arm_state || control_failsafe_active() || (state.throttle < 0.001f)) {
+  } else if (!flags.arm_state || control_failsafe_active() || (flags.turtle && !flags.turtle_ready) || (state.throttle < IDLE_THR)) {
     flags.on_ground = 1;
-    state.throttle = 0;
-    state.thrsum = 0;
+    state.throttle = 0.0f;
+    state.thrsum = 0.0f;
     motor_set_all(MOTOR_OFF);
+#ifndef NOMOTORS
+    output_activate_count(0);
+    output_write_values();
+#endif
   } else {
     flags.on_ground = 0;
 
@@ -301,13 +254,14 @@ HOT_CODE void control() {
 
 #ifdef MOTOR_BEEPS
   // Airborne failsafe RTH still needs motor updates past the beeper timeout.
-  if (flags.on_ground &&
+  if (flags.on_ground && !flags.motortest_override &&
       ((flags.usb_active == 0 && flags.rx_ready && flags.failsafe && (time_millis() - state.failsafe_time_ms) > MOTOR_BEEPS_TIMEOUT) || rx_aux_on(AUX_BUZZER_ENABLE))) {
     motor_beep();
+    servo_update();
   } else
 #endif
   {
-    motor_update();
+    output_write_all();
   }
 }
 

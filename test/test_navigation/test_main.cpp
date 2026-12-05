@@ -3166,6 +3166,132 @@ void test_navigation_saturated_velocity_trims_cross_track(void) {
   TEST_ASSERT_TRUE(vec2_magnitude(nav_velocity.integral) <= max_angle + 0.001f);
 }
 
+// POSHOLD works without home or GPS, so it must not grant guided authority
+// until home and GPS are valid (preventing RTH to {0, 0} or blind GOTO).
+void test_navigation_poshold_requires_sensors_for_guided_commands(void) {
+  const uint32_t mission_switch = 1U << AUX_MISSION;
+  const uint32_t poshold_switch = 1U << AUX_POSHOLD;
+  mission_test_airborne(12);
+  mission.count = 0;
+  // Arm without enough satellites to latch home, then enter POSHOLD.
+  flags.home_valid = false;
+  state.gps_sats = 4;
+  guided_nav_update();
+  TEST_ASSERT_FALSE(flags.home_valid);
+  state.aux_active = poshold_switch;
+  guided_nav_update();
+  TEST_ASSERT_EQUAL(NAV_STATE_POSHOLD, state.nav_state);
+
+  state.aux_active = poshold_switch | mission_switch;
+  guided_nav_update();
+  TEST_ASSERT_FALSE(flags.guided_ready);
+  nav_command_t rth = {.type = NAV_COMMAND_RTH, .id = 1};
+  TEST_ASSERT_EQUAL(NAV_RESULT_NO_AUTHORITY, nav_command_apply(&rth));
+  TEST_ASSERT_EQUAL(NAV_STATE_POSHOLD, state.nav_state);
+
+  // With home valid, dropping GPS in POSHOLD also revokes guided readiness.
+  flags.home_valid = true;
+  guided_nav_update();
+  TEST_ASSERT_TRUE(flags.guided_ready);
+  state.gps_health.lock = 0;
+  guided_nav_update();
+  TEST_ASSERT_EQUAL(NAV_STATE_POSHOLD, state.nav_state);
+  TEST_ASSERT_FALSE(flags.gps_valid);
+  TEST_ASSERT_FALSE(flags.guided_ready);
+  nav_command_t hold = {.type = NAV_COMMAND_HOLD, .id = 2};
+  TEST_ASSERT_EQUAL(NAV_RESULT_NO_AUTHORITY, nav_command_apply(&hold));
+}
+
+// Aborting an airborne takeoff with the sticks must revoke guided authority
+// until the mission switch is cycled.
+void test_navigation_takeoff_stick_abort_revokes_guided_authority(void) {
+  const uint32_t mission_switch = 1U << AUX_MISSION;
+  navigation_test_setup();
+  mission = {
+      .count = 1,
+      .end_action = MISSION_END_HOLD,
+      .waypoints = {{.coord = {.lon = 0, .lat = 0}, .altitude = 15, .type = MISSION_WAYPOINT_TAKEOFF}},
+  };
+  flags.arm_state = 1;
+  flags.in_air = 0;
+  flags.on_ground = 1;
+  flags.home_valid = true;
+  flags.gps_valid = true;
+  flags.altitude_valid = true;
+  state.position = {0, 0};
+  nav_test_set_vertical(0, 0);
+  nav_update_multi(0.01f);
+
+  state.aux_active = mission_switch;
+  nav_update_multi(0.01f);
+  TEST_ASSERT_EQUAL(NAV_STATE_TAKEOFF_READY, state.nav_state);
+
+  state.rx.throttle = 0.5f;
+  nav_update_multi(0.01f);
+  TEST_ASSERT_EQUAL(NAV_STATE_TAKEOFF_SPINUP, state.nav_state);
+
+  // Lift off into airborne NAV_STATE_TAKEOFF past the stick grace window.
+  time_test_advance_us(400000);
+  flags.in_air = 1;
+  flags.on_ground = 0;
+  nav_test_set_vertical(2.5f, 1.0f);
+  nav_update_multi(0.01f);
+  TEST_ASSERT_EQUAL(NAV_STATE_TAKEOFF, state.nav_state);
+
+  // Pilot takes back with roll stick: must hand back and revoke guided_ready.
+  state.rx.roll = 0.5f;
+  nav_update_multi(0.01f);
+  TEST_ASSERT_EQUAL(NAV_STATE_INACTIVE, state.nav_state);
+  TEST_ASSERT_FALSE(flags.guided_ready);
+  nav_command_t hold = {.type = NAV_COMMAND_HOLD, .id = 1};
+  TEST_ASSERT_EQUAL(NAV_RESULT_NO_AUTHORITY, nav_command_apply(&hold));
+}
+
+// High pilot level_max_angle must not let navigation tilt past 60 degrees
+// (nav_tilt's ceiling and below the 70-degree failsafe crash detector).
+void test_navigation_velocity_caps_tilt_at_60_degrees(void) {
+  navigation_test_setup();
+  profile.rate.level_max_angle = 80.0f;
+  state.heading_confidence = 1.0f;
+  state.home.lat = GPS_DEG_10M;
+  state.velocity.axis[0] = -20.0f;
+  for (int i = 0; i < 200; i++)
+    nav_test_update_horizontal_control(0.01f);
+  const float commanded_deg = state.rx_override.pitch * profile.rate.level_max_angle;
+  TEST_ASSERT_FLOAT_WITHIN(0.2f, 60.0f, commanded_deg);
+}
+
+// Land detector must use filtered state.accel rather than single-sample
+// state.accel_raw so high-frequency rotor vibration cannot block disarm.
+void test_navigation_land_detector_ignores_raw_accel_vibration(void) {
+  mission_test_airborne(2);
+  mission = {
+      .count = 1,
+      .end_action = MISSION_END_HOLD,
+      .waypoints = {{.coord = {.lon = 0, .lat = 0}, .altitude = 0, .type = MISSION_WAYPOINT_LAND}},
+  };
+  state.position = {0, 0};
+  state.heading_confidence = 1.0f;
+  state.aux_active = 1U << AUX_MISSION;
+  for (int i = 0; i < 5 && state.nav_state != NAV_STATE_LAND; i++)
+    mission_step();
+  TEST_ASSERT_EQUAL(NAV_STATE_LAND, state.nav_state);
+
+  // Craft rests quietly on the ground (state.accel == GEstG) while raw accel
+  // carries heavy vibration spikes at the 100 Hz sample instants.
+  state.angle_error = {};
+  state.accel = state.GEstG;
+  for (int i = 0; i < 400 && !nav_route.complete; i++) {
+    time_test_advance_us(10000);
+    state.accel_raw = {{(i % 2 ? 4.0f : -4.0f), (i % 2 ? -4.0f : 4.0f), 1.0f + (i % 2 ? 3.0f : -3.0f)}};
+    nav_test_set_vertical(0.0f, 0.0f);
+    nav_test_update_control(0.01f);
+  }
+  TEST_ASSERT_TRUE(nav_route.complete);
+  control_update_arming();
+  TEST_ASSERT_EQUAL_UINT8(0, flags.arm_state);
+}
+
 extern void test_navigation_motor_loop_nominal();
 extern void test_navigation_plant_specific_force_and_motor_signs();
 extern void test_navigation_motor_loop_delayed_gps_and_wind();
@@ -3286,6 +3412,10 @@ int main() {
   RUN_TEST(test_navigation_gps_glitch_does_not_inflate_trust);
   RUN_TEST(test_navigation_speed_check_waits_for_flight);
   RUN_TEST(test_navigation_saturated_velocity_trims_cross_track);
+  RUN_TEST(test_navigation_poshold_requires_sensors_for_guided_commands);
+  RUN_TEST(test_navigation_takeoff_stick_abort_revokes_guided_authority);
+  RUN_TEST(test_navigation_velocity_caps_tilt_at_60_degrees);
+  RUN_TEST(test_navigation_land_detector_ignores_raw_accel_vibration);
   RUN_TEST(test_navigation_abort_does_not_hold_with_the_mission_switch);
   RUN_TEST(test_navigation_guided_needs_a_switch_edge_in_flight);
   RUN_TEST(test_navigation_guided_keeps_authority_below_the_start_altitude);
