@@ -218,9 +218,10 @@ bool osd_clear_async() {
   }
 }
 
-static void osd_display_set(uint8_t x, uint8_t y, uint8_t attr, uint8_t val) {
+// The buffer cell for a layout position, or NULL off the screen.
+static osd_char_t *osd_display_cell(uint8_t x, uint8_t &y) {
   if (x >= osd_screen.cols || y >= osd_layout_rows()) {
-    return;
+    return NULL;
   }
 
   // NTSC has fewer lines; move the bottom of the SD layout up. Folding in the
@@ -229,8 +230,14 @@ static void osd_display_set(uint8_t x, uint8_t y, uint8_t attr, uint8_t val) {
     y = y - 2 < osd_screen.rows ? y - 2 : osd_screen.rows - 1;
   }
 
-  const uint16_t offset = y * osd_screen.cols + x;
-  osd_char_t *const c = &display[offset];
+  return &display[y * osd_screen.cols + x];
+}
+
+static void osd_display_set(uint8_t x, uint8_t y, uint8_t attr, uint8_t val) {
+  osd_char_t *const c = osd_display_cell(x, y);
+  if (c == NULL) {
+    return;
+  }
   if (c->val == val && c->attr == attr) {
     return;
   }
@@ -240,6 +247,11 @@ static void osd_display_set(uint8_t x, uint8_t y, uint8_t attr, uint8_t val) {
 
   display_dirty_rows[y] |= (1ULL << x);
   display_has_dirty = true;
+}
+
+uint8_t osd_read_char(uint8_t x, uint8_t y) {
+  const osd_char_t *const c = osd_display_cell(x, y);
+  return c == NULL ? 0 : c->val;
 }
 
 void osd_display_refresh() {

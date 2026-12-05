@@ -81,7 +81,7 @@ typedef enum {
   OSD_WATTS,
   OSD_GPS_SATS,
   OSD_GPS_SPEED,
-  OSD_ROVER_INCLINOMETER,
+  OSD_INCLINOMETER,
   OSD_CRSF_TX_POWER,
   OSD_ALTITUDE,
   OSD_GPS_HOME,
@@ -90,6 +90,11 @@ typedef enum {
   OSD_WIND,
   OSD_RSSI_DBM,
   OSD_SNR,
+  OSD_HORIZON,
+  OSD_HEADING,
+  OSD_FLIGHT_DISTANCE,
+  OSD_EFFICIENCY,
+  OSD_GPS_COORDINATES,
 
   OSD_ELEMENT_MAX
 } osd_elements_t;
@@ -110,11 +115,13 @@ typedef struct {
 
 // OSD_VOLTS: the display-filtered voltage under load, or the sag-compensated
 // estimate the low battery warning uses, per cell or for the whole pack.
+// OSD_VOLTS_GAUGE added to any of them puts a battery gauge in front.
 typedef enum {
   OSD_VOLTS_CELL,
   OSD_VOLTS_CELL_COMPENSATED,
   OSD_VOLTS_PACK,
   OSD_VOLTS_PACK_COMPENSATED,
+  OSD_VOLTS_GAUGE = 4,
 } osd_volts_option_t;
 
 // OSD_TEMP: the gyro's or the MCU's temperature.
@@ -129,6 +136,35 @@ typedef enum {
   OSD_AIRSPEED_FLOWN,
   OSD_AIRSPEED_PITOT,
 } osd_airspeed_option_t;
+
+// OSD_CURRENT_DRAWN: the charge drawn since power-up, or the energy.
+typedef enum {
+  OSD_CURRENT_DRAWN_MAH,
+  OSD_CURRENT_DRAWN_WH,
+} osd_current_drawn_option_t;
+
+// OSD_HORIZON: the horizon line, optionally between sidebars that scroll with
+// speed (left) and altitude (right), and optionally as pitch steps: the line
+// re-centred every 10 degrees, its ends hooked toward the real horizon.
+typedef enum {
+  OSD_HORIZON_LINE,
+  OSD_HORIZON_SIDEBARS,
+  OSD_HORIZON_STEPS,
+  OSD_HORIZON_STEPS_SIDEBARS,
+} osd_horizon_option_t;
+
+// OSD_HEADING: degrees after an arrow pointing the heading with north up, or
+// Betaflight's compass bar, 90 degrees either side of the heading.
+typedef enum {
+  OSD_HEADING_DEGREES,
+  OSD_HEADING_COMPASS,
+} osd_heading_option_t;
+
+// OSD_GPS_COORDINATES: latitude above longitude, or both on one line.
+typedef enum {
+  OSD_COORDINATES_ROWS,
+  OSD_COORDINATES_LINE,
+} osd_coordinates_option_t;
 
 // Clamp at draw time so a smaller canvas never rewrites the stored layout.
 #define pos_x(el) MIN((uint32_t)(osd_is_hd() ? el->pos_hd_x : el->pos_sd_x), (uint32_t)(osd_screen.cols - 1))

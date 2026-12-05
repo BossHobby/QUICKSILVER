@@ -229,6 +229,7 @@ typedef struct {
   float ibat_filtered;             // filtered current in milliamps (slow for display)
   float ibat_sag_filtered;         // filtered current in milliamps (fast for mAh tracking)
   float ibat_drawn;                // total mAh consumed
+  float energy_drawn;              // total Wh consumed, from the same samples as ibat_drawn
 
   // Receiver. Channels, roles and aux are Flight-owned; link status is
   // written by the IO receiver drivers.
@@ -319,6 +320,9 @@ typedef struct {
   float home_altitude; // GPS altitude at the home capture, meters MSL.
   float home_bearing;  // degrees true from the vehicle, 0..360
   float home_distance; // meters
+  // Meters flown over ground in the air with valid GPS since power-up, like
+  // ibat_drawn; summed by shared navigation from the velocity estimate.
+  float flight_distance;
 
   // Navigation, published at its 10 ms cadence by vehicle navigation
   // (multirotor or wing) in Flight, through nav_update_target() for the target.
@@ -394,6 +398,7 @@ typedef struct {
   MEMBER(ibat_filtered, float)                         \
   MEMBER(ibat_sag_filtered, float)                     \
   MEMBER(ibat_drawn, float)                            \
+  MEMBER(energy_drawn, float)                          \
   ARRAY_MEMBER(rx_channels, RX_CHANNEL_MAX, uint16_t)  \
   MEMBER(rx, vec4_t)                                   \
   MEMBER(rx_filtered, vec4_t)                          \
@@ -440,6 +445,7 @@ typedef struct {
   MEMBER(home_altitude, float)                         \
   MEMBER(home_bearing, float)                          \
   MEMBER(home_distance, float)                         \
+  MEMBER(flight_distance, float)                       \
   MEMBER(nav_state, uint8_t)                           \
   MEMBER(nav_target, uint8_t)                          \
   MEMBER(nav_target_position, gps_coord_t)             \

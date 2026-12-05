@@ -159,6 +159,7 @@ TickType_t vbat_calc() {
   // Account for the elapsed interval with the previously held current, before
   // a fresh sample changes the filter output (especially after worker delays).
   state.ibat_drawn += state.ibat_sag_filtered * elapsed_us / US_PER_HOUR;
+  state.energy_drawn += state.vbat_sag_filtered * state.ibat_sag_filtered * 1e-3f * elapsed_us / US_PER_HOUR;
   if (adc_update()) {
     state.cpu_temp = adc_read(ADC_CHAN_TEMP);
     state.ibat = adc_read(ADC_CHAN_IBAT);

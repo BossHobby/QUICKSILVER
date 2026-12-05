@@ -36,6 +36,8 @@ extern void test_osd_blackbox_notice_once_per_log();
 extern void test_osd_warns_without_home();
 extern void test_osd_rx_link_shows_rssi_dbm_and_snr();
 extern void test_osd_element_options_and_units();
+extern void test_osd_horizon_follows_attitude();
+extern void test_osd_symbol_elements();
 extern void test_osd_transfer_is_bounded_and_retries();
 extern void test_osd_merges_short_gaps_and_retries();
 extern void test_osd_render_completes_before_transfer();
@@ -390,6 +392,8 @@ int main(int argc, char **argv) {
   RUN_TEST(test_osd_warns_without_home);
   RUN_TEST(test_osd_rx_link_shows_rssi_dbm_and_snr);
   RUN_TEST(test_osd_element_options_and_units);
+  RUN_TEST(test_osd_horizon_follows_attitude);
+  RUN_TEST(test_osd_symbol_elements);
   RUN_TEST(test_osd_transfer_is_bounded_and_retries);
   RUN_TEST(test_osd_blackbox_notice_once_per_log);
   RUN_TEST(test_osd_merges_short_gaps_and_retries);

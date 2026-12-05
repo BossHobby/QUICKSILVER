@@ -50,7 +50,28 @@
 
 #define ROVER_ROLLOVER_WARNING_DEGREES 45
 #define ICON_ARROW_SOUTH 0x60
+#define ICON_ARROW_EAST 0x64
+#define ICON_ARROW_WEST 0x6C
 #define ICON_HOME 0x05
+// Nine bar glyphs, from the top of the cell to the bottom.
+#define ICON_HORIZON_BAR 0x80
+#define ICON_HORIZON_RIGHT 0x02
+#define ICON_HORIZON_LEFT 0x03
+#define ICON_HORIZON_SIDEBAR 0x13
+#define ICON_HEADING_N 0x18
+#define ICON_HEADING_S 0x19
+#define ICON_HEADING_E 0x1A
+#define ICON_HEADING_W 0x1B
+#define ICON_HEADING_DIVIDED_LINE 0x1C
+#define ICON_HEADING_LINE 0x1D
+#define ICON_TOTAL_DISTANCE 0x71
+#define ICON_ROLL 0x14
+#define ICON_PITCH 0x15
+#define ICON_FLY_TIME 0x9C
+#define ICON_LAT 0x89
+#define ICON_LON 0x98
+// Seven levels from 0x90 (full) to 0x96 (empty).
+#define ICON_BATTERY_EMPTY 0x96
 
 #define HOLD 0
 #define TEMP 1
@@ -62,8 +83,79 @@ static constexpr float METERS_PER_MILE = 1609.344f;
 static constexpr float KPH_PER_MPS = 3.6f;
 static constexpr float MPH_PER_MPS = 2.23694f;
 
+// The horizon spans 9 columns and 9 rows around the element position, each
+// row split into the 9 bar glyph steps. Betaflight's pitch scale and sidebars.
+// HD widens the line and moves the sidebars out to keep SD's share of the
+// screen; the rows, and with them the pitch scale, stay.
+static constexpr int8_t HORIZON_HALF_WIDTH_SD = 4;
+static constexpr int8_t HORIZON_HALF_WIDTH_HD = 7;
+static constexpr int8_t HORIZON_COLS_MAX = 2 * HORIZON_HALF_WIDTH_HD + 1;
+static constexpr int8_t HORIZON_HALF_HEIGHT = 4;
+static constexpr int32_t HORIZON_ROW_STEPS = 9;
+static constexpr int32_t HORIZON_STEPS = (2 * HORIZON_HALF_HEIGHT + 1) * HORIZON_ROW_STEPS;
+static constexpr float HORIZON_MAX_PITCH = 20.0f * DEGTORAD;
+// Past this the flat bar glyphs no longer join into a line.
+static constexpr float HORIZON_MAX_ROLL = 60.0f * DEGTORAD;
+static constexpr float HORIZON_STEPS_PER_PITCH = 25.0f / HORIZON_MAX_PITCH;
+static constexpr float HORIZON_MAX_OFFSET = HORIZON_MAX_PITCH * HORIZON_STEPS_PER_PITCH;
+// SD shows its grid on a 4:3 picture, HD on 16:9; the cell shape follows
+// from the rows on screen, which NTSC has fewer of.
+static constexpr float SCREEN_ASPECT_SD = 4.0f / 3.0f;
+static constexpr float SCREEN_ASPECT_HD = 16.0f / 9.0f;
+static constexpr float HORIZON_PITCH_STEP = 10.0f * DEGTORAD;
+static constexpr float HORIZON_HOOK_STEPS = 4.0f;
+// A stepped line's pitch, nose up positive, beside one of its ends.
+static constexpr uint8_t HORIZON_RUNG_LABEL_CELLS = 3;
+static constexpr int8_t HORIZON_SIDEBAR_OFFSET_SD = 7;
+static constexpr int8_t HORIZON_SIDEBAR_OFFSET_HD = 12;
+static constexpr int8_t HORIZON_SIDEBAR_HALF_HEIGHT = 3;
+// A sidebar's marks and its trend arrows above and below them.
+static constexpr uint8_t HORIZON_SIDEBAR_CELLS = 2 * HORIZON_SIDEBAR_HALF_HEIGHT + 3;
+static constexpr float HORIZON_SPEED_PER_ROW = 1.0f;    // m/s
+static constexpr float HORIZON_ALTITUDE_PER_ROW = 1.0f; // meters
+static constexpr float HORIZON_SPEED_TREND = 0.3f;      // m/s^2
+static constexpr float HORIZON_CLIMB_TREND = 0.5f;      // m/s
+
+static constexpr float BATTERY_GAUGE_FULL_CELL = 4.2f; // volts
+static constexpr int32_t BATTERY_GAUGE_LEVELS = 6;
+
+// Consumption per distance needs this much distance flown to settle.
+static constexpr float EFFICIENCY_MIN_DISTANCE = 100.0f; // meters
+
+// Betaflight's compass bar: a mark every 22.5 degrees from west, wrapping so
+// any 9 consecutive marks centred on the heading fit.
+static const uint8_t compass_bar[] = {
+    ICON_HEADING_W,
+    ICON_HEADING_LINE, ICON_HEADING_DIVIDED_LINE, ICON_HEADING_LINE,
+    ICON_HEADING_N,
+    ICON_HEADING_LINE, ICON_HEADING_DIVIDED_LINE, ICON_HEADING_LINE,
+    ICON_HEADING_E,
+    ICON_HEADING_LINE, ICON_HEADING_DIVIDED_LINE, ICON_HEADING_LINE,
+    ICON_HEADING_S,
+    ICON_HEADING_LINE, ICON_HEADING_DIVIDED_LINE, ICON_HEADING_LINE,
+    ICON_HEADING_W,
+    ICON_HEADING_LINE, ICON_HEADING_DIVIDED_LINE, ICON_HEADING_LINE,
+    ICON_HEADING_N,
+    ICON_HEADING_LINE, ICON_HEADING_DIVIDED_LINE, ICON_HEADING_LINE,
+};
+static constexpr uint8_t COMPASS_BAR_WIDTH = 9;
+
 static uint32_t last_render_time;
 static filter_t<> rssi_filter;
+// A character placed over other elements' cells; zero val while not shown.
+typedef struct {
+  uint8_t x;
+  uint8_t y;
+  uint8_t val;
+} osd_overlay_t;
+
+static osd_overlay_t horizon_bars[HORIZON_COLS_MAX];
+static osd_overlay_t horizon_sidebars[2][HORIZON_SIDEBAR_CELLS];
+static osd_overlay_t horizon_markers[2];
+static osd_overlay_t horizon_rung_label[HORIZON_RUNG_LABEL_CELLS];
+// The last valid position for the coordinates element, kept once GPS is lost.
+static gps_coord_t gps_last_position;
+static bool gps_position_seen;
 static uint8_t blackbox_reset_state = 0;
 
 extern profile_t profile;
@@ -144,6 +236,11 @@ static const char *osd_element_labels[] = {
     "WIND",
     "RSSI DBM",
     "SNR",
+    "HORIZON",
+    "HEADING",
+    "DISTANCE FLOWN",
+    "EFFICIENCY",
+    "GPS COORDINATES",
 };
 static_assert(sizeof(osd_element_labels) / sizeof(osd_element_labels[0]) == OSD_ELEMENT_MAX, "osd_element_labels must cover every osd element");
 
@@ -559,6 +656,7 @@ static void print_osd_armtime(osd_element_t *el) {
   }
 
   osd_start_el(el);
+  osd_write_char(ICON_FLY_TIME);
 
   const uint32_t minutes = time_s / 60;
   osd_write_uint(minutes / 10, 1);
@@ -631,14 +729,244 @@ static void print_osd_watts(osd_element_t *el) {
 static void print_osd_inclinometer(osd_element_t *el) {
   const int32_t roll = lrintf(state.attitude.roll * RADTODEG);
   const int32_t pitch = lrintf(state.attitude.pitch * RADTODEG);
+#ifdef VEHICLE_ROVER
   const bool rollover_warning = fabsf((float)roll) >= ROVER_ROLLOVER_WARNING_DEGREES ||
                                 fabsf((float)pitch) >= ROVER_ROLLOVER_WARNING_DEGREES;
+#else
+  const bool rollover_warning = false;
+#endif
 
   osd_start(osd_attr(el) | (rollover_warning ? OSD_ATTR_BLINK : 0), pos_x(el), pos_y(el));
-  osd_write_char('R');
-  osd_write_int(roll, 3);
-  osd_write_char('P');
-  osd_write_int(pitch, 3);
+  osd_write_char(ICON_ROLL);
+  osd_write_int(roll, 4);
+  osd_write_char(ICON_PITCH);
+  osd_write_int(pitch, 4);
+}
+
+// Write one character of an element that owns its cells, skipping cells left
+// of or above the screen; osd_display_set drops those right and below.
+static void osd_write_cell(uint8_t attr, int16_t x, int16_t y, uint8_t val) {
+  if (x < 0 || y < 0)
+    return;
+  osd_start(attr, x, y);
+  osd_write_char(val);
+}
+
+// Place an overlay character, or hide it with zero. It draws only on a blank
+// cell or over its own last character and erases that when it moves, so it
+// never covers another element; one that a later element covered stays
+// hidden until the cell is blank again.
+static void osd_overlay_draw(osd_overlay_t *o, uint8_t attr, int16_t x, int16_t y, uint8_t val) {
+  const bool moved = o->val == 0 || val == 0 || o->x != x || o->y != y;
+  if (o->val != 0 && moved && osd_read_char(o->x, o->y) == o->val)
+    osd_write_cell(OSD_ATTR_TEXT, o->x, o->y, ' ');
+  if (val == 0 || x < 0 || y < 0) {
+    o->val = 0;
+    return;
+  }
+  const uint8_t current = osd_read_char(x, y);
+  if (current != ' ' && (moved || current != o->val)) {
+    o->val = 0;
+    return;
+  }
+  osd_write_cell(attr, x, y, val);
+  *o = {.x = (uint8_t)x, .y = (uint8_t)y, .val = val};
+}
+
+// Scroll a sidebar one row per step of the value, marks every third row moving
+// down as the value grows; the arrow above or below shows its trend. A bug
+// marks a reference value on its row, pinned to the tape's end beyond it.
+static void print_osd_sidebar(osd_overlay_t *cells, uint8_t attr, int16_t x, int16_t center_y, bool valid, float steps, float trend, bool bug_valid, float bug_steps, uint8_t bug) {
+  const int32_t phase = valid ? ((int32_t)floorf(steps) % 3 + 3) % 3 : 0;
+  // Higher values lie above the centre, rows counting down the screen.
+  const int32_t bug_row = valid && bug_valid ? constrain((int32_t)lrintf(steps - bug_steps), -HORIZON_SIDEBAR_HALF_HEIGHT, HORIZON_SIDEBAR_HALF_HEIGHT) : INT32_MAX;
+  for (int8_t dy = -HORIZON_SIDEBAR_HALF_HEIGHT; dy <= HORIZON_SIDEBAR_HALF_HEIGHT; dy++) {
+    const bool mark = ((dy - phase) % 3 + 3) % 3 == 0;
+    const uint8_t val = dy == bug_row ? bug : (mark ? ICON_HORIZON_SIDEBAR : 0);
+    osd_overlay_draw(&cells[dy + HORIZON_SIDEBAR_HALF_HEIGHT + 1], attr, x, center_y + dy, val);
+  }
+  const int16_t top = center_y - HORIZON_SIDEBAR_HALF_HEIGHT - 1;
+  const int16_t bottom = center_y + HORIZON_SIDEBAR_HALF_HEIGHT + 1;
+  osd_overlay_draw(&cells[0], attr, x, top, valid && trend > 0.0f ? ICON_UP : 0);
+  osd_overlay_draw(&cells[HORIZON_SIDEBAR_CELLS - 1], attr, x, bottom, valid && trend < 0.0f ? ICON_DOWN : 0);
+}
+
+static void print_osd_horizon_sidebars(osd_element_t *el, int16_t center_x, int16_t center_y, int8_t offset) {
+  const uint8_t attr = osd_attr(el);
+  // Ground speed from the navigation estimate, its trend from how GPS
+  // velocity changes along it; a wing tapes its airspeed instead, which has
+  // a value with or without GPS, against the cruise speed. In steady wind
+  // the airspeed changes as the ground speed does.
+  const float ground_speed = sqrtf(state.velocity.north * state.velocity.north + state.velocity.east * state.velocity.east);
+  const float speed_rate = flags.gps_valid && ground_speed > 1.0f ? (state.gps_accel.north * state.velocity.north + state.gps_accel.east * state.velocity.east) / ground_speed : 0.0f;
+  const float speed_trend = fabsf(speed_rate) > HORIZON_SPEED_TREND ? speed_rate : 0.0f;
+  const float climb_trend = fabsf(state.velocity.up) > HORIZON_CLIMB_TREND ? state.velocity.up : 0.0f;
+#ifdef VEHICLE_WING
+  const float speed = state.airspeed;
+  const bool speed_valid = true;
+  const float cruise_speed = profile.navigation.cruise_speed;
+  const bool cruise_valid = cruise_speed > 0.0f;
+#else
+  const float speed = ground_speed;
+  const bool speed_valid = flags.gps_valid;
+  const float cruise_speed = 0.0f;
+  const bool cruise_valid = false;
+#endif
+
+  const int16_t left = center_x - offset;
+  const int16_t right = center_x + offset;
+  print_osd_sidebar(horizon_sidebars[0], attr, left, center_y, speed_valid, speed / HORIZON_SPEED_PER_ROW, speed_trend,
+                    cruise_valid, cruise_speed / HORIZON_SPEED_PER_ROW, ICON_ARROW_EAST);
+  print_osd_sidebar(horizon_sidebars[1], attr, right, center_y, flags.altitude_valid, state.altitude / HORIZON_ALTITUDE_PER_ROW, climb_trend,
+                    flags.nav_target_altitude_valid, state.nav_target_altitude / HORIZON_ALTITUDE_PER_ROW, ICON_ARROW_WEST);
+  osd_overlay_draw(&horizon_markers[0], attr, left + 1, center_y, ICON_HORIZON_LEFT);
+  osd_overlay_draw(&horizon_markers[1], attr, right - 1, center_y, ICON_HORIZON_RIGHT);
+}
+
+// Whether text cells, empty ones skipped, are blank or show this label.
+static bool rung_label_fits(const uint8_t *text, int16_t x, int16_t y) {
+  for (uint8_t i = 0; i < HORIZON_RUNG_LABEL_CELLS; i++) {
+    if (text[i] == 0)
+      continue;
+    const osd_overlay_t &o = horizon_rung_label[i];
+    const uint8_t current = osd_read_char(x + i, y);
+    const bool own = o.val != 0 && o.x == x + i && o.y == y && o.val == current;
+    if (x + i < 0 || y < 0 || (current != ' ' && !own))
+      return false;
+  }
+  return true;
+}
+
+// Whole tens up to 90 degrees, a sign and two digits at most, right of the
+// right end or else left of the left end: whichever end is on the box and
+// has the cells free of sidebars and other elements. A rolled line can lift
+// one end off the box; neither fits on SD's narrow sidebar gap.
+static void print_osd_rung_label(osd_element_t *el, int32_t pitch_step, int16_t left_x, int16_t right_x, const int16_t end_y[2]) {
+  uint8_t text[HORIZON_RUNG_LABEL_CELLS] = {};
+  uint8_t length = 0;
+  if (pitch_step != 0) {
+    if (pitch_step > 0)
+      text[length++] = '-';
+    text[length++] = '0' + abs(pitch_step);
+    text[length++] = '0';
+  }
+  int16_t x = -1;
+  int16_t y = -1;
+  if (length && end_y[1] >= 0 && rung_label_fits(text, right_x + 1, end_y[1])) {
+    x = right_x + 1;
+    y = end_y[1];
+  } else if (length && end_y[0] >= 0 && rung_label_fits(text, left_x - length, end_y[0])) {
+    x = left_x - length;
+    y = end_y[0];
+  }
+  for (uint8_t i = 0; i < HORIZON_RUNG_LABEL_CELLS; i++)
+    osd_overlay_draw(&horizon_rung_label[i], osd_attr(el), x + i, y, x >= 0 ? text[i] : 0);
+}
+
+static void print_osd_horizon(osd_element_t *el) {
+  const int16_t center_x = pos_x(el);
+  const int16_t center_y = pos_y(el);
+  const bool sidebars = el->option == OSD_HORIZON_SIDEBARS || el->option == OSD_HORIZON_STEPS_SIDEBARS;
+  const bool steps = el->option == OSD_HORIZON_STEPS || el->option == OSD_HORIZON_STEPS_SIDEBARS;
+
+  const bool hd = osd_is_hd();
+  const int8_t half_width = hd ? HORIZON_HALF_WIDTH_HD : HORIZON_HALF_WIDTH_SD;
+
+  if (sidebars) {
+    print_osd_horizon_sidebars(el, center_x, center_y, hd ? HORIZON_SIDEBAR_OFFSET_HD : HORIZON_SIDEBAR_OFFSET_SD);
+  } else {
+    for (auto &side : horizon_sidebars)
+      for (auto &cell : side)
+        osd_overlay_draw(&cell, 0, 0, 0, 0);
+    for (auto &marker : horizon_markers)
+      osd_overlay_draw(&marker, 0, 0, 0, 0);
+  }
+
+  // Inverted, the line tilts as it would upright and pitch moves it the other
+  // way. Past the roll limit it stays at the limit's slope; near knife edge
+  // the pitch offset grows until it pins the line to the box edge.
+  const float roll = state.attitude.roll;
+  const float cos_roll = fastcos(roll);
+  float tilt = roll;
+  if (tilt > M_PI_F / 2)
+    tilt -= M_PI_F;
+  else if (tilt < -M_PI_F / 2)
+    tilt += M_PI_F;
+  tilt = constrain(tilt, -HORIZON_MAX_ROLL, HORIZON_MAX_ROLL);
+  // Steps per column for a slope of one: the cell's width over its height.
+  const float steps_per_slope = (hd ? SCREEN_ASPECT_HD : SCREEN_ASPECT_SD) * osd_screen.rows / osd_screen.cols * HORIZON_ROW_STEPS;
+  const float slope = fastsin(tilt) / fastcos(tilt) * steps_per_slope;
+
+  float pitch = state.attitude.pitch;
+  int32_t pitch_step = 0;
+  if (steps) {
+    pitch_step = (int32_t)(pitch / HORIZON_PITCH_STEP);
+    pitch -= pitch_step * HORIZON_PITCH_STEP;
+  }
+  const float upright = cos_roll < 0.0f ? -1.0f : 1.0f;
+  const float pitch_offset = constrain(pitch * HORIZON_STEPS_PER_PITCH / fmaxf(fabsf(cos_roll), 0.1f), -HORIZON_MAX_OFFSET, HORIZON_MAX_OFFSET) * upright;
+  // Steps count down the screen. Rolling right raises the right end; pitching
+  // nose down (positive) raises the line. The real horizon lies above a line
+  // stepped nose down, so its ends hook up.
+  const float level = HORIZON_STEPS / 2 - pitch_offset;
+  const float hook = pitch_step == 0 ? 0.0f : (pitch_step > 0 ? HORIZON_HOOK_STEPS : -HORIZON_HOOK_STEPS) * upright;
+
+  // Columns past the line's width, left from a wider canvas, are hidden.
+  int16_t end_y[2] = {-1, -1}; // left, right
+  for (int8_t col = 0; col < HORIZON_COLS_MAX; col++) {
+    const int8_t dx = col - HORIZON_HALF_WIDTH_HD;
+    const bool end = dx == -half_width || dx == half_width;
+    const int32_t step = lrintf(level - slope * dx - (end ? hook : 0.0f));
+    const bool visible = abs(dx) <= half_width && step >= 0 && step < HORIZON_STEPS;
+    const int16_t y = center_y - HORIZON_HALF_HEIGHT + (visible ? step / HORIZON_ROW_STEPS : 0);
+    osd_overlay_draw(&horizon_bars[col], osd_attr(el), center_x + dx, y, visible ? ICON_HORIZON_BAR + step % HORIZON_ROW_STEPS : 0);
+    if (visible && end)
+      end_y[dx > 0] = y;
+  }
+  print_osd_rung_label(el, pitch_step, center_x - half_width, center_x + half_width, end_y);
+}
+
+// Degrees with seven decimals, the integer part right-aligned in four.
+static void print_osd_coordinate(uint8_t icon, int32_t value) {
+  osd_write_char(icon);
+  const uint32_t magnitude = value < 0 ? -(uint32_t)value : value;
+  const uint32_t degrees = magnitude / 10000000;
+  const uint32_t fraction = magnitude % 10000000;
+  if (value < 0)
+    osd_write_str(degrees < 10 ? "  -" : degrees < 100 ? " -" : "-");
+  else
+    osd_write_str(degrees < 10 ? "   " : degrees < 100 ? "  " : " ");
+  osd_write_uint(degrees, degrees < 10 ? 1 : degrees < 100 ? 2 : 3);
+  osd_write_char('.');
+  for (uint32_t div = 1000000; div > 0; div /= 10)
+    osd_write_uint(fraction / div % 10, 1);
+}
+
+// The last valid estimate of the position, blinking once GPS is lost.
+static void print_osd_gps_coordinates(osd_element_t *el) {
+  if (flags.gps_valid) {
+    gps_last_position = state.position;
+    gps_position_seen = true;
+  }
+  const uint8_t attr = osd_attr(el) | (gps_position_seen && !flags.gps_valid ? OSD_ATTR_BLINK : 0);
+  const bool line = el->option == OSD_COORDINATES_LINE;
+  osd_start(attr, pos_x(el), pos_y(el));
+  if (!gps_position_seen) {
+    osd_write_char(ICON_LAT);
+    osd_write_str("    ---     ");
+  } else {
+    print_osd_coordinate(ICON_LAT, gps_last_position.lat);
+  }
+  if (line)
+    osd_write_char(' ');
+  else
+    osd_start(attr, pos_x(el), pos_y(el) + 1);
+  if (!gps_position_seen) {
+    osd_write_char(ICON_LON);
+    osd_write_str("    ---     ");
+  } else {
+    print_osd_coordinate(ICON_LON, gps_last_position.lon);
+  }
 }
 
 static void print_osd_crsf_tx_power(osd_element_t *el) {
@@ -740,9 +1068,25 @@ char *osd_format_distance(char *text, float distance) {
   return text;
 }
 
-static void print_osd_volts(const osd_element_t *el) {
+// One of seven fill levels from the low battery threshold to a full cell,
+// on the sag-compensated cell voltage; it blinks empty once the warning is on.
+static void print_osd_battery_gauge(osd_element_t *el) {
+  const float low = profile.voltage.vbattlow;
+  const float fill = (state.vbat_compensated_cell_avg - low) / (BATTERY_GAUGE_FULL_CELL - low);
+  const int32_t level = flags.lowbatt ? 0 : constrain((int32_t)lrintf(fill * BATTERY_GAUGE_LEVELS), 0, BATTERY_GAUGE_LEVELS);
+  osd_start(osd_attr(el) | (flags.lowbatt ? OSD_ATTR_BLINK : 0), pos_x(el), pos_y(el));
+  osd_write_char(ICON_BATTERY_EMPTY - level);
+}
+
+static void print_osd_volts(osd_element_t *el) {
+  const bool gauge = el->option & OSD_VOLTS_GAUGE;
+  if (gauge)
+    print_osd_battery_gauge(el);
+  osd_start(osd_attr(el), pos_x(el) + gauge, pos_y(el));
+
+  const uint32_t source = el->option & ~OSD_VOLTS_GAUGE;
   float volts = state.vbat_cell_avg;
-  switch (el->option) {
+  switch (source) {
   case OSD_VOLTS_CELL_COMPENSATED:
     volts = state.vbat_compensated_cell_avg;
     break;
@@ -753,7 +1097,7 @@ static void print_osd_volts(const osd_element_t *el) {
     volts = state.vbat_compensated;
     break;
   }
-  const bool compensated = el->option == OSD_VOLTS_CELL_COMPENSATED || el->option == OSD_VOLTS_PACK_COMPENSATED;
+  const bool compensated = source == OSD_VOLTS_CELL_COMPENSATED || source == OSD_VOLTS_PACK_COMPENSATED;
   osd_write_float(volts, 4, 1);
   osd_write_char(compensated ? ICON_GAUGE : ICON_VOLT);
 }
@@ -789,6 +1133,44 @@ static void print_osd_length(float meters) {
     osd_write_float(meters, 5, 1);
     osd_write_char(ICON_METERS);
   }
+}
+
+static void print_osd_heading(osd_element_t *el) {
+  osd_start_el(el);
+  // Without a GPS port the IMU publishes no heading.
+  const bool valid = profile.serial.gps != SERIAL_PORT_INVALID;
+  if (el->option == OSD_HEADING_COMPASS) {
+    if (!valid) {
+      osd_write_str("   ---   ");
+      return;
+    }
+    const uint8_t direction = (uint8_t)((normalize_deg(state.heading) + 11.25f) / 22.5f) % 16;
+    osd_write_data(compass_bar + direction, COMPASS_BAR_WIDTH);
+    return;
+  }
+  if (!valid) {
+    osd_write_str(" ---");
+    return;
+  }
+  print_heading(state.heading);
+  const uint32_t heading = (uint32_t)lrintf(normalize_deg(state.heading)) % 360;
+  osd_write_uint(heading / 100, 1);
+  osd_write_uint(heading / 10 % 10, 1);
+  osd_write_uint(heading % 10, 1);
+}
+
+// The average consumption over the distance flown since power-up.
+static void print_osd_efficiency(osd_element_t *el) {
+  osd_start_el(el);
+  const float distance = state.flight_distance / (osd_imperial() ? METERS_PER_MILE : 1000.0f);
+  const float per_distance = state.flight_distance >= EFFICIENCY_MIN_DISTANCE ? state.ibat_drawn / distance : 0.0f;
+  if (per_distance > 0.0f && per_distance < 9999.5f)
+    osd_write_uint(lrintf(per_distance), 4);
+  else
+    osd_write_str("----");
+  osd_write_char(ICON_MAH);
+  osd_write_char('/');
+  osd_write_char(osd_imperial() ? ICON_MILES : ICON_KILOMETERS);
 }
 
 static uint8_t osd_speed_icon() {
@@ -836,7 +1218,6 @@ static void osd_display_regular() {
     }
 
     case OSD_VOLTS: {
-      osd_start_el(el);
       print_osd_volts(el);
       break;
     }
@@ -897,8 +1278,13 @@ static void osd_display_regular() {
 
     case OSD_CURRENT_DRAWN: {
       osd_start_el(el);
-      osd_write_float(state.ibat_drawn, 4, 2);
-      osd_write_char(ICON_MAH);
+      if (el->option == OSD_CURRENT_DRAWN_WH) {
+        osd_write_float(state.energy_drawn, 4, 2);
+        osd_write_str("WH");
+      } else {
+        osd_write_float(state.ibat_drawn, 4, 2);
+        osd_write_char(ICON_MAH);
+      }
       break;
     }
 
@@ -926,7 +1312,7 @@ static void osd_display_regular() {
       break;
     }
 
-    case OSD_ROVER_INCLINOMETER: {
+    case OSD_INCLINOMETER: {
       print_osd_inclinometer(el);
       break;
     }
@@ -1002,6 +1388,33 @@ static void osd_display_regular() {
         osd_write_char(osd_speed_icon());
       }
 #endif
+      break;
+    }
+
+    case OSD_HORIZON: {
+      print_osd_horizon(el);
+      break;
+    }
+
+    case OSD_HEADING: {
+      print_osd_heading(el);
+      break;
+    }
+
+    case OSD_FLIGHT_DISTANCE: {
+      osd_start_el(el);
+      osd_write_char(ICON_TOTAL_DISTANCE);
+      print_osd_length(state.flight_distance);
+      break;
+    }
+
+    case OSD_EFFICIENCY: {
+      print_osd_efficiency(el);
+      break;
+    }
+
+    case OSD_GPS_COORDINATES: {
+      print_osd_gps_coordinates(el);
       break;
     }
 

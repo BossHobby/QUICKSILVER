@@ -686,9 +686,12 @@ void test_navigation_motor_loop_goto_flies_smoothly() {
   flight.check(nav_command_apply(&command) == NAV_RESULT_OK, "GOTO accepted");
 
   double overshoot = 0, top_speed = 0, tilt_rate = 0, previous_tilt = NAN;
+  double path = 0;
+  const float flight_distance = state.flight_distance;
   unsigned arrived = 0;
   for (unsigned i = 0; i < 60000; i++) {
     flight.step();
+    path += hypot(flight.truth.velocity[0], flight.truth.velocity[1]) * DT;
     const double tilt = acos(fmin(1.0, flight.truth.rotation[2][2]));
     if (i % 20 == 0) {
       // Over 20 ms windows; the attitude loop itself is much faster.
@@ -707,6 +710,9 @@ void test_navigation_motor_loop_goto_flies_smoothly() {
   // the velocity loop's lag set a long, creeping approach.
   flight.check(arrived && arrived < 20000, "settles on the GOTO target");
   flight.check(overshoot < 0.75, "stops on the target without overshooting");
+  const double flown = state.flight_distance - flight_distance;
+  printf("%s: flight distance %.1fm over a %.1fm path\n", flight.scenario.name, flown, path);
+  flight.check(fabs(flown - path) < 0.05 * path, "flight distance follows the path flown");
 }
 
 void test_navigation_motor_loop_climb_holds_position() {
