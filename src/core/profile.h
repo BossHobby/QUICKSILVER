@@ -51,6 +51,7 @@
 //            energy drawn as a current drawn option.
 //        osd: store 48 elements (was 32); add the gps coordinates element, the horizon's
 //            pitch steps options and the volts battery gauge options.
+//        rate: add a fourth rate slot on wings, the Manual mode expo.
 // 0.2.7 (20e42bd6): profile: bump version for watts osd element.
 // 0.2.6 (0101bd67): profile: bump version for throttle curve.
 // 0.2.5 (c9dec9f1): add osd profiles.
@@ -132,6 +133,15 @@ typedef enum {
   ACTUAL_EXPO,
 } __attribute__((__packed__)) actual_rates_t;
 
+#ifdef VEHICLE_WING
+// Wings add a slot after every mode's rates: Manual mode's stick expo, 0-1:
+// x * (1 - e + e * x^2), as INAV's manual_rc_expo.
+static constexpr uint32_t RATE_MANUAL_EXPO = 3;
+static constexpr uint32_t RATE_SLOT_MAX = 4;
+#else
+static constexpr uint32_t RATE_SLOT_MAX = 3;
+#endif
+
 typedef enum {
   STICK_RATE_PROFILE_1,
   STICK_RATE_PROFILE_2,
@@ -140,13 +150,13 @@ typedef enum {
 
 typedef struct {
   rate_modes_t mode;
-  vec3_t rate[3];
+  vec3_t rate[RATE_SLOT_MAX]; // indexed by the mode's *_rates_t and RATE_MANUAL_EXPO
 } rate_t;
 
-#define RATE_MEMBERS            \
-  START_STRUCT(rate_t)          \
-  MEMBER(mode, uint8_t)         \
-  ARRAY_MEMBER(rate, 3, vec3_t) \
+#define RATE_MEMBERS                        \
+  START_STRUCT(rate_t)                      \
+  MEMBER(mode, uint8_t)                     \
+  ARRAY_MEMBER(rate, RATE_SLOT_MAX, vec3_t) \
   END_STRUCT()
 
 typedef struct {

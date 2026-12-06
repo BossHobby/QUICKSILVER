@@ -164,6 +164,25 @@ vec3_t input_rates_calc() {
   return rates;
 }
 
+#ifdef VEHICLE_WING
+static float calc_manual_expo(float rc, float expo) {
+  rc = constrain(rc, -1.0f, 1.0f);
+  expo = constrain(expo, 0.0f, 1.0f);
+  return rc * (1.0f - expo + expo * rc * rc);
+}
+
+// Manual mode's surface command per axis, -1 to +1: the stick through the
+// rate profile's manual expo, softer around center with full throw at full stick.
+vec3_t input_manual_calc() {
+  const vec3_t expo = profile_current_rates()->rate[RATE_MANUAL_EXPO];
+  return (vec3_t){{
+      calc_manual_expo(state.rx_filtered.roll, expo.roll),
+      calc_manual_expo(state.rx_filtered.pitch, expo.pitch),
+      calc_manual_expo(state.rx_filtered.yaw, expo.yaw),
+  }};
+}
+#endif
+
 float input_throttle_calc(float throttle) {
   const float expo = profile.rate.throttle_expo;
   const float mid = constrain(profile.rate.throttle_mid, 0.01f, 0.99f);

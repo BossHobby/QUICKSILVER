@@ -247,11 +247,12 @@ const profile_t default_profile = {
         {.output_index = 0, .source = OUTPUT_SOURCE_THROTTLE, .weight = 100},
         {.output_index = 1, .source = OUTPUT_SOURCE_YAW, .weight = 100},
 #elif defined(VEHICLE_WING)
+        // Elevons: roll 80 and pitch 60, as TBS's INAV setup for the Chupito.
         {.output_index = 0, .source = OUTPUT_SOURCE_THROTTLE, .weight = 100},
-        {.output_index = 1, .source = OUTPUT_SOURCE_ROLL, .weight = 100},
-        {.output_index = 1, .source = OUTPUT_SOURCE_PITCH, .weight = 100},
-        {.output_index = 2, .source = OUTPUT_SOURCE_ROLL, .weight = -100},
-        {.output_index = 2, .source = OUTPUT_SOURCE_PITCH, .weight = 100},
+        {.output_index = 1, .source = OUTPUT_SOURCE_ROLL, .weight = 80},
+        {.output_index = 1, .source = OUTPUT_SOURCE_PITCH, .weight = 60},
+        {.output_index = 2, .source = OUTPUT_SOURCE_ROLL, .weight = -80},
+        {.output_index = 2, .source = OUTPUT_SOURCE_PITCH, .weight = 60},
         {.output_index = 3, .source = OUTPUT_SOURCE_YAW, .weight = 100},
 #else
         {.output_index = 0, .source = OUTPUT_SOURCE_ROLL, .weight = 100},
@@ -448,6 +449,13 @@ const profile_t default_profile = {
                         ANGLE_EXPO_PITCH,
                         ANGLE_EXPO_YAW,
                     },
+#ifdef VEHICLE_WING
+                    {
+                        MANUAL_EXPO_ROLL,
+                        MANUAL_EXPO_PITCH,
+                        MANUAL_EXPO_YAW,
+                    },
+#endif
                 },
             },
             {
@@ -468,6 +476,13 @@ const profile_t default_profile = {
                         BF_EXPO_PITCH,
                         BF_EXPO_YAW,
                     },
+#ifdef VEHICLE_WING
+                    {
+                        MANUAL_EXPO_ROLL,
+                        MANUAL_EXPO_PITCH,
+                        MANUAL_EXPO_YAW,
+                    },
+#endif
                 },
             },
 #endif
@@ -490,6 +505,13 @@ const profile_t default_profile = {
                         BF_EXPO_PITCH,
                         BF_EXPO_YAW,
                     },
+#ifdef VEHICLE_WING
+                    {
+                        MANUAL_EXPO_ROLL,
+                        MANUAL_EXPO_PITCH,
+                        MANUAL_EXPO_YAW,
+                    },
+#endif
                 },
             },
             {
@@ -510,6 +532,13 @@ const profile_t default_profile = {
                         ANGLE_EXPO_PITCH,
                         ANGLE_EXPO_YAW,
                     },
+#ifdef VEHICLE_WING
+                    {
+                        MANUAL_EXPO_ROLL,
+                        MANUAL_EXPO_PITCH,
+                        MANUAL_EXPO_YAW,
+                    },
+#endif
                 },
             },
 #endif

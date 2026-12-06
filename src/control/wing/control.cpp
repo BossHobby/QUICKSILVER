@@ -319,9 +319,10 @@ HOT_CODE void control() {
     state.pid_d_term = {};
     state.pidoutput = {};
     state.mixer_source[OUTPUT_SOURCE_THROTTLE] = state.throttle;
-    state.mixer_source[OUTPUT_SOURCE_ROLL] = constrain(state.rx_filtered.roll, -1.0f, 1.0f);
-    state.mixer_source[OUTPUT_SOURCE_PITCH] = constrain(state.rx_filtered.pitch, -1.0f, 1.0f);
-    state.mixer_source[OUTPUT_SOURCE_YAW] = constrain(state.rx_filtered.yaw, -1.0f, 1.0f);
+    const vec3_t manual = input_manual_calc();
+    state.mixer_source[OUTPUT_SOURCE_ROLL] = manual.roll;
+    state.mixer_source[OUTPUT_SOURCE_PITCH] = manual.pitch;
+    state.mixer_source[OUTPUT_SOURCE_YAW] = manual.yaw;
   } else {
     wing_calc_stabilized(wing_mode, launch_stabilized);
   }

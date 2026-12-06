@@ -46,6 +46,13 @@
 #define ACTUAL_EXPO_PITCH 0.0
 #define ACTUAL_EXPO_YAW 0.0
 
+// ---- WING MANUAL EXPO ----
+// Manual mode stick expo from 0.00 to 1.00, in every rate mode on wings: x * (1 - e + e * x^2),
+// as INAV's manual_rc_expo and manual_rc_yaw_expo
+#define MANUAL_EXPO_ROLL 0.35
+#define MANUAL_EXPO_PITCH 0.35
+#define MANUAL_EXPO_YAW 0.20
+
 // ---- STICK SETTINGS ----
 #define LEVEL_MAX_ANGLE 65.0f       // max angle for level mode
 #define STICKS_DEADBAND .01f        // 1% of stick range - comment out to disable

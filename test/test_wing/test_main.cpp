@@ -25,9 +25,20 @@
 extern const profile_t default_profile;
 extern void run_wing_safety_tests();
 extern void run_wing_navigation_tests();
+// Most tests check mixing, trim and launch with surfaces that follow the sticks
+// one to one: no Manual expo and full elevon weights.
+void wing_test_linear_surfaces() {
+  profile_current_rates()->rate[RATE_MANUAL_EXPO] = {};
+  for (uint32_t i = 0; i < MIXER_RULE_MAX; i++) {
+    profile_mixer_rule_t *rule = &profile.mixer[i];
+    if (rule->source == OUTPUT_SOURCE_ROLL || rule->source == OUTPUT_SOURCE_PITCH)
+      rule->weight = rule->weight < 0 ? -100 : 100;
+  }
+}
 void setUp() {
   profile_mutex_init();
   profile = default_profile;
+  wing_test_linear_surfaces();
   profile_output_update();
   state = {};
   flash_storage = {};

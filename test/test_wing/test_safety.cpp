@@ -1,5 +1,6 @@
 #include <bit>
 #include <math.h>
+#include <string.h>
 #include <unity.h>
 
 #include "control/imu.h"
@@ -20,6 +21,7 @@ extern void imu_test_attitude_init();
 extern void imu_test_attitude_update();
 
 extern const profile_t default_profile;
+extern void wing_test_linear_surfaces();
 
 // Script sensor inputs and advance the real controller, as in navigation tests.
 // This checks command direction and transitions, not airframe dynamics.
@@ -45,6 +47,7 @@ static void tick(uint32_t milliseconds = 1) {
 
 static void prepare(uint32_t mode) {
   profile_set_defaults(&profile); // Use the same startup defaults as hardware.
+  wing_test_linear_surfaces();
   profile_output_update();
   profile.receiver.aux[AUX_PREARM].channel = RX_CHANNEL_ON;
   state.looptime_autodetect = 1000;
@@ -76,6 +79,33 @@ static void test_wing_angle_corrects_roll_and_pitch_in_both_directions() {
       TEST_ASSERT_TRUE(applied * angle < 0);
     }
   }
+}
+
+static void test_wing_manual_expo_softens_center_and_keeps_full_throw() {
+  prepare(0);
+  profile_current_rates()->rate[RATE_MANUAL_EXPO] = default_profile.rate.rates[STICK_RATE_PROFILE_1].rate[RATE_MANUAL_EXPO];
+  state.rx_filtered.roll = 0.5f;
+  state.rx_filtered.pitch = -1.0f;
+  state.rx_filtered.yaw = 0.5f;
+  tick();
+  // INAV's manual curve: x * (1 - e + e * x^2), 0.35 on roll and pitch, 0.2 on yaw.
+  TEST_ASSERT_FLOAT_WITHIN(0.0001f, 0.36875f, state.mixer_source[OUTPUT_SOURCE_ROLL]);
+  TEST_ASSERT_FLOAT_WITHIN(0.0001f, -1.0f, state.mixer_source[OUTPUT_SOURCE_PITCH]);
+  TEST_ASSERT_FLOAT_WITHIN(0.0001f, 0.425f, state.mixer_source[OUTPUT_SOURCE_YAW]);
+}
+
+static void test_wing_default_elevons_mix_roll_80_and_pitch_60() {
+  prepare(0);
+  memcpy(profile.mixer, default_profile.mixer, sizeof(profile.mixer));
+  state.rx_filtered.roll = 1.0f;
+  tick();
+  TEST_ASSERT_FLOAT_WITHIN(0.0001f, 0.8f, pwm_values[1]);
+  TEST_ASSERT_FLOAT_WITHIN(0.0001f, -0.8f, pwm_values[2]);
+  state.rx_filtered.roll = 0.0f;
+  state.rx_filtered.pitch = 1.0f;
+  tick();
+  TEST_ASSERT_FLOAT_WITHIN(0.0001f, 0.6f, pwm_values[1]);
+  TEST_ASSERT_FLOAT_WITHIN(0.0001f, 0.6f, pwm_values[2]);
 }
 
 static void test_wing_angle_stick_commands_and_manual_handoff() {
@@ -643,6 +673,8 @@ static void test_wing_flight_mode_reports_launch_and_throttle_curve_applies() {
 void run_wing_safety_tests() {
   RUN_TEST(test_wing_angle_corrects_roll_and_pitch_in_both_directions);
   RUN_TEST(test_wing_angle_stick_commands_and_manual_handoff);
+  RUN_TEST(test_wing_manual_expo_softens_center_and_keeps_full_throw);
+  RUN_TEST(test_wing_default_elevons_mix_roll_80_and_pitch_60);
   RUN_TEST(test_wing_launch_stabilizes_while_waiting_and_releases_on_switch_off);
   RUN_TEST(test_wing_launch_motor_delay_starts_at_release);
   RUN_TEST(test_wing_launch_sustained_acceleration_counts_as_released);
