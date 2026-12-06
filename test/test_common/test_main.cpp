@@ -111,6 +111,7 @@ extern void test_attitude_imu_pipeline_yaw_while_tilted(void);
 extern void test_attitude_imu_pipeline_learns_gyro_bias(void);
 extern void test_attitude_imu_pipeline_turn_teaches_no_gyro_bias(void);
 extern void test_attitude_imu_pipeline_learns_gyro_bias_before_takeoff(void);
+extern void test_attitude_imu_pipeline_handling_teaches_no_gyro_bias(void);
 extern void test_attitude_imu_pipeline_unobserved_gyro_bias_decays(void);
 extern void test_attitude_euler_pitch_saturates_at_vertical(void);
 extern void test_attitude_imu_pipeline_drag_deceleration_stays_level(void);
@@ -680,6 +681,7 @@ int main(int argc, char **argv) {
   RUN_TEST(test_attitude_imu_pipeline_learns_gyro_bias);
   RUN_TEST(test_attitude_imu_pipeline_turn_teaches_no_gyro_bias);
   RUN_TEST(test_attitude_imu_pipeline_learns_gyro_bias_before_takeoff);
+  RUN_TEST(test_attitude_imu_pipeline_handling_teaches_no_gyro_bias);
   RUN_TEST(test_attitude_imu_pipeline_unobserved_gyro_bias_decays);
   RUN_TEST(test_attitude_euler_pitch_saturates_at_vertical);
 #ifndef VEHICLE_WING

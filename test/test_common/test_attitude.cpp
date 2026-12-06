@@ -773,6 +773,38 @@ void test_attitude_imu_pipeline_learns_gyro_bias_before_takeoff(void) {
   }
 }
 
+// Carried disarmed to the launch spot, the craft swings fore and aft with
+// every step, which the accelerometer reads as tilt. Armed as a swing passes
+// level, either way, the flight starts with the few degrees the gravity
+// estimate lags the swing and settles from there. A bias learned from the
+// steps would carry the attitude 10 degrees off.
+void test_attitude_imu_pipeline_handling_teaches_no_gyro_bias(void) {
+  const float stride_hz = 1.0f;
+  const float sway = 0.2f; // g
+  for (int half_strides = 20; half_strides < 22; half_strides++) {
+    imu_pipeline_setup(0, 0);
+    flags.on_ground = 1;
+    for (int i = 0; i < 5000; i++) {
+      imu_calc();
+    }
+    const int walk = half_strides * 500;
+    for (int i = 0; i < walk; i++) {
+      const float t = i * state.looptime;
+      state.accel_raw = (vec3_t){{0, sway * sinf(2 * M_PI_F * stride_hz * t), 1}};
+      imu_calc();
+    }
+    state.accel_raw = (vec3_t){{0, 0, 1}};
+    flags.arm_state = 1;
+    flags.on_ground = 0;
+    float worst = 0;
+    for (int i = 0; i < 30000; i++) {
+      imu_calc();
+      worst = MAX(worst, MAX(fabsf(state.attitude.roll), fabsf(state.attitude.pitch)));
+    }
+    TEST_ASSERT_FLOAT_WITHIN(5 * DEGTORAD, 0, worst);
+  }
+}
+
 // Held on its side, a yaw gyro offset turns gravity and is learned as a bias.
 // Laid level, that axis points along gravity, where the accelerometer can no
 // longer correct it; kept, it would turn the heading at the bias rate.

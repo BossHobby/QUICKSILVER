@@ -32,10 +32,17 @@ static constexpr float GYRO_BIAS_GAIN = 1.0f / (4.0f * GRAVITY_FLIGHT_FILTER_TIM
 // Disarmed, the ground filter leaves a standing error 40 times smaller, which
 // the flight gain would take a quarter of an hour to learn from. This gain
 // learns it within GYRO_BIAS_GROUND_TIME, so a bad calibration is gone before
-// takeoff, while an acceleration from handling that reads as a tilt moves the
-// bias by no more than that tilt over this time, and only while it lasts.
+// takeoff.
 static constexpr float GYRO_BIAS_GROUND_TIME = 5.0f; // seconds
 static constexpr float GYRO_BIAS_GROUND_GAIN = 1.0f / (GYRO_BIAS_GROUND_TIME * GRAVITY_GROUND_FILTER_TIME); // 1/s^2
+// Carried or held for a throw, every step reads as a tilt of a few degrees,
+// which this gain turns into a bias of degrees per second; arming freezes
+// whatever the stride left. Disarmed, the bias is only learned once the
+// filtered accelerometer and gyro have both held within these tolerances for
+// GYRO_BIAS_REST_TIME: a gyro offset is steady, handling is not.
+static constexpr float GYRO_BIAS_REST_TIME = 1.0f;            // seconds
+static constexpr float GYRO_BIAS_REST_ACCEL = 0.03f * ACC_1G; // about 2 degrees of tilt
+static constexpr float GYRO_BIAS_REST_GYRO = 2.0f * DEGTORAD; // rad/s
 static constexpr float GYRO_BIAS_MAX = 10.0f * DEGTORAD; // rad/s per axis
 // Bias learned in one attitude ends up along gravity in another, where the
 // accelerometer cannot correct it and it turns the heading. That share decays
@@ -88,6 +95,12 @@ typedef struct {
 static attitude_state_t attitude_state;
 static bool gps_enabled; // GPS heading correction is configured at IMU initialization.
 static vec3_t gyro_bias;  // rad/s in state.gyro axes, learned from the gravity reference
+// Disarmed readings the craft has rested at, and for how long, in seconds.
+static struct {
+  vec3_t accel;
+  vec3_t gyro;
+  float time;
+} rest;
 // Two PT1 passes, not one PT2: the cutoff correction would differ.
 static filter_t<vec3_t> accel_filter[2];
 
@@ -415,10 +428,27 @@ static vec3_t imu_gravity_reference(vec3_t accel) {
 }
 #endif
 
+// Restart the rest whenever a disarmed reading leaves the one it began at.
+static void imu_update_rest() {
+  const vec3_t accel = state.accel - rest.accel;
+  const vec3_t gyro = state.gyro - rest.gyro;
+  if (flags.arm_state ||
+      vec3_dot(accel, accel) > GYRO_BIAS_REST_ACCEL * GYRO_BIAS_REST_ACCEL ||
+      vec3_dot(gyro, gyro) > GYRO_BIAS_REST_GYRO * GYRO_BIAS_REST_GYRO) {
+    rest.accel = state.accel;
+    rest.gyro = state.gyro;
+    rest.time = 0.0f;
+    return;
+  }
+  rest.time += state.looptime;
+}
+
 // Learn the gyro bias from how far the predicted gravity leads the unit
 // reference.
 static void imu_update_gyro_bias(vec3_t reference) {
   if (vec3_dot(state.gyro, state.gyro) > GYRO_BIAS_MAX_SPIN * GYRO_BIAS_MAX_SPIN)
+    return;
+  if (!flags.arm_state && rest.time < GYRO_BIAS_REST_TIME)
     return;
   // Both in vec3_rotate()'s {-pitch, roll, yaw} axes: the corrected rate, then
   // the rotation from the reference to the prediction.
@@ -448,6 +478,7 @@ HOT_CODE void imu_calc() {
   state.GEstG = vec3_rotate(state.GEstG, rot);
 
   state.accel = accel_filter[1].step(accel_filter[0].step(state.accel_raw));
+  imu_update_rest();
 
   const vec3_t gravity_reference = imu_gravity_reference(state.accel);
 
