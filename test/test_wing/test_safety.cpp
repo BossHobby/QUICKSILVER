@@ -501,6 +501,40 @@ static void test_wing_imu_tracks_scripted_bank() {
   TEST_ASSERT_FLOAT_WITHIN(0.02f, 0.5f, state.GEstG.roll);
 }
 
+// Level flight north for three seconds with the given specific force (g,
+// legacy {left, back, up} axes) while GPS measures gps_accel.
+static void fly_level_north(vec3_t accel_raw, vec2_t gps_accel) {
+  state.looptime_autodetect = 1000;
+  state.accel_raw = {{0, 0, 1}};
+  imu_init();
+  imu_test_attitude_init();
+  flags.in_air = 1;
+  state.gps_speed_accuracy = 0.2f;
+  state.gps_accel = gps_accel;
+  state.accel_raw = accel_raw;
+  for (unsigned i = 0; i < 3000; i++)
+    imu_calc();
+}
+
+static void test_wing_imu_removes_flight_path_deceleration() {
+  // A throttle cut at 72 km/h: drag decelerates 4 m/s^2 along the nose.
+  state.gps_velocity = {{20, 0, 0}};
+  const float decel = 4.0f / GRAVITY;
+  fly_level_north({{0, decel, 1}}, {{-4, 0}});
+  TEST_ASSERT_FLOAT_WITHIN(1.0f * DEGTORAD, 0.0f, state.attitude.pitch);
+}
+
+static void test_wing_imu_ignores_turning_acceleration_across_the_air_path() {
+  // Flying north through the air in an east wind, GPS acceleration east is a
+  // turn the body rates cover, not a speed change along the path.
+  flags.wind_valid = 1;
+  state.wind_speed = {{0, 8}};
+  state.gps_velocity = {{20, 8, 0}};
+  fly_level_north({{0, 0, 1}}, {{0, 4}});
+  TEST_ASSERT_FLOAT_WITHIN(0.5f * DEGTORAD, 0.0f, state.attitude.pitch);
+  TEST_ASSERT_FLOAT_WITHIN(0.5f * DEGTORAD, 0.0f, state.attitude.roll);
+}
+
 static void test_wing_default_rate_response_across_profiles_and_loop_times() {
   prepare(1U << AUX_ACROMODE);
   flags.in_air = 1;
@@ -708,6 +742,8 @@ void run_wing_safety_tests() {
   RUN_TEST(test_wing_failsafe_stage1_levels_manual_mode);
   RUN_TEST(test_wing_launch_zero_level_limit_and_zero_pitch_stays_finite);
   RUN_TEST(test_wing_imu_tracks_scripted_bank);
+  RUN_TEST(test_wing_imu_removes_flight_path_deceleration);
+  RUN_TEST(test_wing_imu_ignores_turning_acceleration_across_the_air_path);
   RUN_TEST(test_wing_default_rate_response_across_profiles_and_loop_times);
   RUN_TEST(test_wing_gps_home_latches_on_arm);
   RUN_TEST(test_wing_gps_home_vector_crosses_antimeridian);

@@ -78,6 +78,9 @@ static constexpr float GPS_ACCEL_MAX_SPEED_ACCURACY = 0.5f; // m/s
 
 #ifdef VEHICLE_WING
 #define GPS_HEADING_ROLL_LIMIT 25.0f // degrees
+// Slower through the air, its direction is too uncertain to take the
+// acceleration along it.
+static constexpr float PATH_ACCEL_MIN_SPEED = 3.0f; // m/s
 #else
 #define GPS_HEADING_ROLL_LIMIT 10.0f // degrees
 #endif
@@ -376,6 +379,13 @@ void imu_init() {
 // of gravity; in a coordinated turn that keeps the whole load on body up, so
 // the gravity estimate levels. Body rates and the airspeed estimate give this
 // acceleration without a heading, which GPS course biases by the crab angle.
+//
+// Speeding up or slowing down along the flight path reads as tilt too: a
+// throttle cut's drag deceleration pitched the estimate about 10 degrees nose
+// down, which also failed navigation's GPS speed check. GPS acceleration along
+// the velocity through the air gives it. Both come from the same lagging GPS
+// samples, so a turn's centripetal acceleration, which the body rates cover,
+// stays out of it. It acts along the level nose; the climb's share is small.
 static vec3_t imu_gravity_reference(vec3_t accel) {
   // Held for a throw, the wing turns without flying along its nose.
   const bool in_hand = flags.wing_launch_available && state.wing_launch_state < WING_LAUNCH_DETECTED;
@@ -388,7 +398,23 @@ static vec3_t imu_gravity_reference(vec3_t accel) {
   const float scale = state.airspeed * (ACC_1G / GRAVITY);
   accel.roll += scale * state.gyro.yaw;
   accel.yaw += scale * state.gyro.pitch;
-  return accel;
+
+  if (state.gps_speed_accuracy > GPS_ACCEL_MAX_SPEED_ACCURACY)
+    return accel;
+  const vec2_t air = flags.wind_valid ? vec3_horizontal(state.gps_velocity) - state.wind_speed : vec3_horizontal(state.gps_velocity);
+  const float air_speed = vec2_magnitude(air);
+  if (air_speed < PATH_ACCEL_MIN_SPEED)
+    return accel;
+  const float along = vec2_dot(state.gps_accel, air) / air_speed * (ACC_1G / GRAVITY);
+
+  // Project the nose onto the plane normal to the gravity estimate.
+  const vec3_t up = state.GEstG * (1.0f / ACC_1G);
+  const vec3_t nose = {{0.0f, -1.0f, 0.0f}};
+  const vec3_t level_forward = nose - up * vec3_dot(nose, up);
+  const float level_forward_length = vec3_magnitude(level_forward);
+  if (level_forward_length < 0.1f)
+    return accel;
+  return accel - level_forward * (along / level_forward_length);
 }
 #else
 // The accelerometer measures gravity plus motion. Multirotor RTH drag

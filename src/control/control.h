@@ -302,7 +302,8 @@ typedef struct {
   // m/s^2 north and east, how gps_velocity changes between consecutive GPS
   // samples, low-passed over 0.2 s; zero without them. Derived by shared
   // navigation; independent of the accelerometer, so the IMU removes it from
-  // the gravity reference while navigation steers on a trusted heading.
+  // the gravity reference: a multirotor while navigation steers on a trusted
+  // heading, a wing its share along the velocity through the air in flight.
   vec2_t gps_accel;
   // 0..1, how consistently GPS agrees with itself and the accelerometer,
   // graded by shared navigation; it scales every GPS correction.
