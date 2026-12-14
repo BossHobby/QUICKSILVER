@@ -108,6 +108,14 @@ static constexpr uint32_t GPS_ERROR_STALE_MS = 500U;
 static constexpr float GPS_ERROR_MAX = 100.0f;    // meters, also without a position
 static constexpr float GPS_ERROR_VALID = 10.0f;   // meters, INAV's inav_max_eph_epv
 static constexpr float GPS_ERROR_HOLD = 15.0f;    // meters
+// Flying home needs only a rough position: far out tens of meters hardly turn
+// the bearing, and not returning ends in a drop. Flown, an attitude error after
+// a long turn took all trust from a receiver accurate to 2 m for 6 s.
+static constexpr float GPS_ERROR_USABLE = 50.0f;  // meters
+// A frozen receiver keeps sending its last fix, and flying on that speed runs
+// away. Moving, a live one never repeated its velocity for more than 0.25 s in
+// the logs; the freezes lasted 1 s and more.
+static constexpr uint32_t GPS_FROZEN_MS = 500U;
 // Home latches only from a better position than navigation needs.
 static constexpr float GPS_ERROR_HOME = 5.0f;     // meters
 static constexpr uint8_t GPS_HOME_MIN_SATS = 6;
@@ -184,6 +192,8 @@ static struct {
   uint32_t checked_ms;
   bool jumped;      // a fix jumped beyond NAV_GPS_MAX_POSITION_JUMP from the previous one
   uint32_t jump_ms; // epoch of the latest such fix
+  vec3_t velocity;     // of the latest fix
+  uint32_t changed_ms; // epoch of the latest fix whose velocity changed, or was zero
 } gps;
 
 // The navigation estimate, earth frame north, east, up. Heights are relative
@@ -625,6 +635,11 @@ static void nav_update_gps_sanity(void) {
   }
   gps.checked_ms = state.gps_last_update_ms;
 
+  const vec3_t change = state.gps_velocity - gps.velocity;
+  if (!gps.position_valid || vec3_dot(change, change) > 0.0f || vec3_dot(gps.velocity, gps.velocity) == 0.0f)
+    gps.changed_ms = state.gps_last_update_ms;
+  gps.velocity = state.gps_velocity;
+
   // A jump is a glitch until the fixes after it agree, then where GPS is.
   if (gps.position_valid && nav_distance_between(gps.position, state.gps_coord) > NAV_GPS_MAX_POSITION_JUMP) {
     gps.jumped = true;
@@ -654,6 +669,8 @@ static void nav_update_gps_valid(void) {
   flags.gps_valid = gps.position_valid && !gps.jumped &&
                     state.gps_trust >= (held ? GPS_TRUST_HOLD : GPS_TRUST_VALID) &&
                     state.gps_position_error < (held ? GPS_ERROR_HOLD : GPS_ERROR_VALID);
+  const bool frozen = gps.checked_ms - gps.changed_ms >= GPS_FROZEN_MS;
+  flags.gps_usable = gps.position_valid && !gps.jumped && !frozen && state.gps_position_error < GPS_ERROR_USABLE;
   flags.gps_home_ready = flags.gps_valid && state.gps_position_error < GPS_ERROR_HOME && state.gps_sats >= GPS_HOME_MIN_SATS;
 }
 
@@ -670,7 +687,7 @@ static void nav_update_home(bool arming) {
     state.home = state.position;
     state.home_altitude = estimate.gps_launch_valid ? estimate.gps_launch : state.gps_altitude - estimate.height;
   }
-  if (flags.gps_valid && flags.home_valid)
+  if (flags.gps_usable && flags.home_valid)
     nav_vector(state.position, state.home, &state.home_distance, &state.home_bearing);
 }
 
@@ -1180,6 +1197,7 @@ void nav_init() {
   flags.gps_home_ready = false;
   flags.gps_glitch = false;
   flags.gps_valid = false;
+  flags.gps_usable = false;
   flags.home_valid = false;
 }
 

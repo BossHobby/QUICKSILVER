@@ -78,9 +78,9 @@ static void imu_sample(const multirotor_t &truth) {
   state.gyro_delta_angle = state.gyro * float(SIM_DT);
 }
 
-static void gps_sample(const sim_fix_t &fix, unsigned sample, double velocity_noise) {
+static void gps_sample(const sim_fix_t &fix, unsigned sample, double velocity_noise, double accuracy) {
   sim_nav_pvt_t packet;
-  sim_nav_pvt(packet, fix, time_millis(), sample, velocity_noise);
+  sim_nav_pvt(packet, fix, time_millis(), sample, velocity_noise, accuracy);
   TEST_ASSERT_EQUAL_UINT32(sizeof(packet), ring_buffer_write_multi(serial_gps.rx_buffer, packet, sizeof(packet)));
 }
 
@@ -110,11 +110,14 @@ struct flight_t {
   double gps_height_error = 0;      // meters the reported altitude is off
   bool gps_frozen = false;          // the receiver keeps reporting the fix it froze at
   sim_fix_t frozen_fix = {};
+  unsigned frozen_count = 0;
+  double gps_accuracy = 0.5;        // meters, reported horizontal accuracy
   double baro_drift = 0;            // meters the barometer reads high, from temperature or weather
   double return_height = 0, takeover_height = 0;
   double baro_error = 0;
   double baro_wash = 0; // meters the barometer reads low from rotor wash
   double baro_reading = 0;
+  double envelope = 250; // meters from home the scenario stays within
   char context[512];
 
   explicit flight_t(scenario_t config) : scenario(config) {
@@ -196,9 +199,11 @@ struct flight_t {
       fix.north += gps_offset[0];
       fix.east += gps_offset[1];
       fix.height += gps_height_error;
-      if (!gps_frozen) frozen_fix = fix;
-      else fix = frozen_fix;
-      if (gps_available) gps_sample(fix, gps_count, scenario.velocity_noise);
+      if (!gps_frozen) {
+        frozen_fix = fix;
+        frozen_count = gps_count;
+      }
+      if (gps_available) gps_sample(frozen_fix, frozen_count, scenario.velocity_noise, gps_accuracy);
       next_gps += scenario.gps_jitter ? (gps_count % 2 ? 80 : 120) : 100;
       gps_count++;
     }
@@ -260,7 +265,7 @@ struct flight_t {
     tick++;
     check(isfinite(truth.position[2]) && truth.position[2] <= 0.02 && truth.position[2] > -40, "ground impact or altitude envelope");
     check(truth.rotation[2][2] > 0.5, "tilt exceeds 60 degrees");
-    check(hypot(truth.position[0], truth.position[1]) < 250, "position envelope");
+    check(hypot(truth.position[0], truth.position[1]) < envelope, "position envelope");
   }
 
   void run(unsigned milliseconds) {
@@ -1518,6 +1523,134 @@ void test_navigation_motor_loop_home_after_arming() {
     airborne.step();
   }
   airborne.check(flags.gps_valid && !flags.home_valid, "no home latched in the air");
+}
+
+// Failsafe RTH until it hovers at home.
+static void flight_failsafe_returns(flight_t &flight) {
+  double farthest = 0, fastest = 0;
+  const double speed = hypot(flight.truth.velocity[0], flight.truth.velocity[1]);
+  unsigned i = 0;
+  for (; i < 120000 && state.nav_state != NAV_STATE_HOLD; i++) {
+    flight.step();
+    flight.check(flags.arm_state, "stays armed");
+    farthest = fmax(farthest, hypot(flight.truth.position[0], flight.truth.position[1]));
+    fastest = fmax(fastest, hypot(flight.truth.velocity[0], flight.truth.velocity[1]));
+  }
+  flight.check(state.failsafe_owner == FAILSAFE_OWNER_RTH && state.nav_state == NAV_STATE_HOLD, "failsafe RTH reaches home");
+  flight.run(15000);
+  const double error = hypot(flight.truth.position[0], flight.truth.position[1]);
+  printf("%s: home after %.1fs error=%.2fm farthest=%.1fm top speed=%.2fm/s\n", flight.scenario.name, i * 1e-3, error, farthest, fastest);
+  flight.check(fastest < fmax(speed + 1, 8), "does not run away on the way");
+  flight.check(error < 3, "holds home");
+}
+
+void test_navigation_motor_loop_failsafe_waits_out_gps_loss() {
+  // GPS loses its lock before the link does: failsafe holds level until it returns.
+  static const unsigned outages[] = {3000, 8000};
+  for (const unsigned outage : outages) {
+    flight_t flight({"failsafe gps loss", 100, true, 1.0, -0.5});
+    flight.depart();
+    flight.gps_available = false;
+    for (unsigned i = 0; i < 2000; i++) {
+      flight.pilot_height(8);
+      flight.step();
+    }
+    flight.check(!flags.gps_usable, "GPS is out");
+    const double height = -flight.truth.position[2];
+    flight.rc_available = false;
+    for (unsigned i = 0; i < outage; i++) {
+      flight.step();
+      flight.check(flags.arm_state && state.nav_state < NAV_STATE_CLIMB, "holds while GPS is out");
+      flight.check(fabs(-flight.truth.position[2] - height) < 2, "holds the altitude");
+    }
+    flight.gps_available = true;
+    flight.run(500);
+    flight.check(state.failsafe_owner == FAILSAFE_OWNER_RTH && state.nav_state >= NAV_STATE_CLIMB, "returns once GPS is back");
+    flight_failsafe_returns(flight);
+  }
+
+  // Never back: the outputs drop.
+  flight_t flight({"failsafe gps gone", 100, true});
+  flight.depart();
+  flight.gps_available = false;
+  flight.run(1000);
+  flight.rc_available = false;
+  unsigned i = 0;
+  for (; i < 20000 && flags.arm_state; i++) flight.step();
+  flight.check(i > 10000 && i < 10500, "gives up on GPS after the wait");
+}
+
+void test_navigation_motor_loop_failsafe_rth_on_distrusted_gps() {
+  // As flown on 2026-12-14: the position wanders tens of meters off what the
+  // velocity carries, and the link is lost while navigation distrusts GPS.
+  flight_t flight({"failsafe gps distrusted", 100, true, 1.0, -0.5});
+  flight.depart();
+  flight.gps_accuracy = 6;
+  for (unsigned i = 0; i < 5000 && flags.gps_valid; i++) {
+    flight.gps_offset[0] += 8 * DT;
+    flight.pilot_height(8);
+    flight.step();
+  }
+  flight.check(!flags.gps_valid && flags.gps_usable, "GPS is distrusted but usable");
+  flight.rc_available = false;
+  flight.run(500);
+  flight.check(!flags.gps_valid && state.failsafe_owner == FAILSAFE_OWNER_RTH && state.nav_state >= NAV_STATE_CLIMB,
+      "failsafe RTH starts on it");
+  flight.gps_offset[0] = 0;
+  flight.gps_accuracy = 0.5;
+  flight_failsafe_returns(flight);
+}
+
+void test_navigation_motor_loop_failsafe_rth_gps_stall() {
+  // Returning, the receiver keeps reporting the fix it froze at for 6 s: the
+  // return holds level instead of flying on the stale speed.
+  flight_t flight({"failsafe rth gps stall", 100, true});
+  flight.depart();
+  flight.rc_available = false;
+  for (unsigned i = 0; i < 40000 && state.nav_state != NAV_STATE_NAVIGATE; i++) flight.step();
+  flight.run(2000);
+  flight.check(state.nav_state == NAV_STATE_NAVIGATE, "flying home");
+  flight.gps_frozen = true;
+  double fastest = 0;
+  for (unsigned i = 0; i < 6000; i++) {
+    flight.step();
+    flight.check(flags.arm_state && state.nav_state >= NAV_STATE_CLIMB, "the return survives the stall");
+    fastest = fmax(fastest, hypot(flight.truth.velocity[0], flight.truth.velocity[1]));
+  }
+  flight.gps_frozen = false;
+  printf("%s: top speed stalled=%.2fm/s\n", flight.scenario.name, fastest);
+  flight.check(fastest < 11, "a stalled GPS does not run away with the speed");
+  flight_failsafe_returns(flight);
+}
+
+void test_navigation_motor_loop_failsafe_rth_after_turn() {
+  // As flown on 2026-12-14: a long fast turn tilts the attitude estimate, whose
+  // phantom acceleration then costs GPS its trust. Losing the link at any
+  // point after it still returns.
+  static const unsigned losses[] = {0, 2000, 5000};
+  for (const unsigned after : losses) {
+    flight_t flight({"failsafe after turn", 100, true});
+    flight.envelope = 400;
+    flight.depart();
+    flight.pitch = 0.8f;
+    flight.roll = 0.5f;
+    flight.yaw = 0.25f;
+    double trust = 1, tilt_error = 0;
+    for (unsigned i = 0; i < 12000 + after; i++) {
+      if (i == 12000) flight.roll = flight.yaw = 0;
+      flight.pilot_height(8);
+      flight.step();
+      trust = fmin(trust, double(state.gps_trust));
+      const double up = state.GEstG.roll * flight.truth.rotation[2][1] + state.GEstG.pitch * flight.truth.rotation[2][0] + state.GEstG.yaw * flight.truth.rotation[2][2];
+      tilt_error = fmax(tilt_error, acos(fmin(1, up)) * 180 / M_PI);
+    }
+    printf("%s: lowest trust=%.2f now %.2f valid=%u error=%.1fm attitude off %.1f deg\n", flight.scenario.name, trust,
+        double(state.gps_trust), unsigned(flags.gps_valid), double(state.gps_position_error), tilt_error);
+    flight.rc_available = false;
+    flight.run(500);
+    flight.check(state.failsafe_owner == FAILSAFE_OWNER_RTH && state.nav_state >= NAV_STATE_CLIMB, "failsafe RTH starts");
+    flight_failsafe_returns(flight);
+  }
 }
 
 // Difference between the strongest and weakest motor for a roll demand.

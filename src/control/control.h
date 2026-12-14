@@ -169,6 +169,8 @@ typedef struct {
   // home; gps_valid and home_valid are clear without a GPS port.
   uint8_t altitude_valid : 1; // altitude and climb rate are aided: a finite barometer sample at most BARO_STALE_MS old, checked at the 10 ms navigation cadence
   uint8_t gps_valid : 1;      // a fresh lock, state.gps_position_error and state.gps_trust are sufficient, and no position jump is settling
+  uint8_t gps_usable : 1;     // good enough to fly home by: a fresh lock that is not frozen and a coarse state.gps_position_error, whatever state.gps_trust
+  uint8_t rth_awaits_gps : 1; // clear of the ground with a home, only a missing gps_usable keeps RTH from starting; owned by multirotor navigation
   uint8_t gps_home_ready : 1; // gps_valid with the smaller position error and the satellites home latches from
   uint8_t gps_glitch : 1;     // GPS position disagrees with the estimate beyond its gate and is not fused
   uint8_t home_valid : 1;     // home latched from a gps_home_ready position on arming, or at the first one after it before leaving the ground; clear while disarmed

@@ -49,7 +49,7 @@ void sim_nav_pvt(sim_nav_pvt_t &packet, const sim_solution_t &solution, uint32_t
   }
 }
 
-void sim_nav_pvt(sim_nav_pvt_t &packet, const sim_fix_t &fix, uint32_t time_ms, unsigned sample, double velocity_noise) {
+void sim_nav_pvt(sim_nav_pvt_t &packet, const sim_fix_t &fix, uint32_t time_ms, unsigned sample, double velocity_noise, double accuracy) {
   // Uniform noise of this amplitude has a standard deviation of amplitude / sqrt(3).
   const double noise = 0.06 * sin(sample * 1.7);
   const double vn = fix.vn + noise + velocity_noise * sim_noise(sample, 0);
@@ -58,7 +58,7 @@ void sim_nav_pvt(sim_nav_pvt_t &packet, const sim_fix_t &fix, uint32_t time_ms, 
       .lat = int32_t(lround((fix.origin_lat + fix.north / 111194.93) * 1e7)),
       .lon = int32_t(lround((fix.origin_lon + fix.east / (111194.93 * cos(fix.origin_lat * M_PI / 180))) * 1e7)),
       .height = int32_t(lround(fix.height * 1000)),
-      .h_acc = 500,
+      .h_acc = int32_t(lround(accuracy * 1000)),
       .v_acc = 800,
       .vn = int32_t(lround(vn * 1000)),
       .ve = int32_t(lround(ve * 1000)),

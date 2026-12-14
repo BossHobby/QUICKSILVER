@@ -227,7 +227,7 @@ void test_navigation_rth_requires_recent_altitude_source(void) {
   flags.in_air = 1;
   state.home_distance = 20.0f;
   flags.home_valid = true;
-  flags.gps_valid = true;
+  flags.gps_valid = flags.gps_usable = true;
   set_altitude_source(false);
 
   nav_test_rth_start();
@@ -387,7 +387,7 @@ void test_navigation_yaw_rate_bypasses_pilot_curves(void) {
   TEST_ASSERT_TRUE(expected <= 30.0f * DEGTORAD);
   flags.in_air = 1;
   flags.home_valid = true;
-  flags.gps_valid = true;
+  flags.gps_valid = flags.gps_usable = true;
   set_altitude_source(true);
   state.home_distance = 20;
   nav_test_rth_start();
@@ -415,7 +415,7 @@ static void start_test_rth(void) {
   flags.in_air = 1;
   flags.rx_ready = 1;
   flags.home_valid = true;
-  flags.gps_valid = true;
+  flags.gps_valid = flags.gps_usable = true;
   nav_test_altitude_sample(0, time_millis());
   state.home_distance = 100;
   state.position.lat = 8990;
@@ -752,7 +752,7 @@ void test_navigation_altitude_loss_holds_vertical_speed(void) {
 
 void test_navigation_gps_loss_holds_latched_altitude(void) {
   start_test_rth();
-  flags.gps_valid = false;
+  flags.gps_valid = flags.gps_usable = false;
   rth_step(10000);
   state.altitude = -1;
   for (int i = 0; i < 50; i++) rth_step(10000);
@@ -774,7 +774,7 @@ void test_navigation_flapping_gps_does_not_extend_return(void) {
   TEST_ASSERT_EQUAL(NAV_STATE_NAVIGATE, state.nav_state);
   // Short outages without progress still use up the progress window.
   for (int cycle = 0; cycle < 20 && state.nav_state == NAV_STATE_NAVIGATE; cycle++) {
-    flags.gps_valid = cycle % 2;
+    flags.gps_valid = flags.gps_usable = cycle % 2;
     for (int i = 0; i < 100; i++) rth_step(10000);
   }
   TEST_ASSERT_EQUAL(NAV_STATE_NAV_FAILED, state.nav_state);
@@ -782,9 +782,9 @@ void test_navigation_flapping_gps_does_not_extend_return(void) {
 
 void test_navigation_gps_recovery_resumes_original_climb(void) {
   start_test_rth();
-  flags.gps_valid = false;
+  flags.gps_valid = flags.gps_usable = false;
   for (int i = 0; i < 100; i++) rth_step(10000);
-  flags.gps_valid = true;
+  flags.gps_valid = flags.gps_usable = true;
   for (int i = 0; i < 50; i++) rth_step(10000);
   TEST_ASSERT_EQUAL(NAV_STATE_CLIMB, state.nav_state);
   TEST_ASSERT_TRUE(state.rx_override.throttle > 0.5f);
@@ -921,7 +921,7 @@ void test_navigation_failsafe_rth_gives_up_with_stage2(void) {
   state.rx_frame_time_us = time_micros();
   failsafe_step(10000);
   TEST_ASSERT_EQUAL(FAILSAFE_OWNER_RTH, state.failsafe_owner);
-  flags.gps_valid = false;
+  flags.gps_valid = flags.gps_usable = false;
   for (int i = 0; i < 1001 && state.nav_state >= NAV_STATE_CLIMB; i++) {
     TEST_ASSERT_TRUE(flags.arm_state);
     rth_step(10000);
@@ -931,6 +931,65 @@ void test_navigation_failsafe_rth_gives_up_with_stage2(void) {
   TEST_ASSERT_FALSE(flags.arm_state);
   TEST_ASSERT_TRUE(flags.failsafe_outputs_blocked);
   TEST_ASSERT_EQUAL(FAILSAFE_PHASE_STAGE2_DROP, state.failsafe_phase);
+}
+
+// Airborne and armed with a home, the link lost while GPS is out.
+static void start_gps_wait(float altitude) {
+  start_test_rth();
+  nav_test_stop();
+  state.altitude = altitude;
+  state.rx_filtered.throttle = 0.5f;
+  state.rx_frame_time_us = time_micros();
+  failsafe_step(10000);
+  flags.gps_valid = flags.gps_usable = false;
+  flags.failsafe_signal_lost = 1;
+}
+
+// Control, then navigation 10 ms apart, as in the Flight loop.
+static void gps_wait_step() {
+  failsafe_step(10000);
+  nav_update_multi(0.01f);
+}
+
+void test_navigation_failsafe_waits_for_gps(void) {
+  // The outputs drop 1.3 s into the loss, unless only GPS keeps RTH from starting.
+  struct {
+    const char *name;
+    float altitude;
+    bool rth_on_failsafe, home, altitude_valid;
+    unsigned drop_ms;
+  } cases[] = {
+      {"waits for GPS", 100, true, true, true, 10300},
+      {"waits below the launch height", -50, true, true, true, 10300},
+      {"near the ground", 1, true, true, true, 1300},
+      {"failsafe RTH off", 100, false, true, true, 1300},
+      {"no home", 100, true, false, true, 1300},
+      {"no barometer", 100, true, true, false, 1300},
+  };
+  const bool rth_on_failsafe = profile.navigation.rth_on_failsafe;
+  for (const auto &test : cases) {
+    start_gps_wait(test.altitude);
+    profile.navigation.rth_on_failsafe = test.rth_on_failsafe;
+    flags.home_valid = test.home;
+    flags.altitude_valid = test.altitude_valid;
+    unsigned ms = 0;
+    for (; ms < 20000 && flags.arm_state; ms += 10) gps_wait_step();
+    TEST_ASSERT_UINT32_WITHIN_MESSAGE(30, test.drop_ms, ms, test.name);
+    TEST_ASSERT_EQUAL_MESSAGE(FAILSAFE_PHASE_STAGE2_DROP, state.failsafe_phase, test.name);
+  }
+  profile.navigation.rth_on_failsafe = rth_on_failsafe;
+}
+
+void test_navigation_failsafe_gps_wait_disarms_after_crash(void) {
+  start_gps_wait(100);
+  for (int i = 0; i < 300; i++) gps_wait_step();
+  TEST_ASSERT_TRUE(flags.arm_state && flags.failsafe_hold);
+  set_tilt(100 * DEGTORAD, 0);
+  for (int i = 0; i < 95; i++) gps_wait_step();
+  TEST_ASSERT_TRUE(flags.arm_state);
+  for (int i = 0; i < 10; i++) gps_wait_step();
+  TEST_ASSERT_FALSE(flags.arm_state);
+  TEST_ASSERT_TRUE(flags.failsafe_outputs_blocked);
 }
 
 void test_navigation_failsafe_rth_disarms_after_crash(void) {
@@ -1669,11 +1728,11 @@ void test_navigation_gps_outage_does_not_extend_acquisition() {
   state.altitude = 10;
   rth_step(10000);
   for (int i = 0; i < 1400; i++) rth_step(10000);
-  flags.gps_valid = false;
+  flags.gps_valid = flags.gps_usable = false;
   rth_step(10000);
   TEST_ASSERT_EQUAL_FLOAT(0, state.rx_override.pitch);
   rth_step(2000000);
-  flags.gps_valid = true;
+  flags.gps_valid = flags.gps_usable = true;
   rth_step(10000);
   TEST_ASSERT_EQUAL(NAV_STATE_HEADING_FAILED, state.nav_state);
   TEST_ASSERT_TRUE(state.nav_state >= NAV_STATE_CLIMB);
@@ -1752,7 +1811,7 @@ static void mission_test_airborne(float altitude) {
   flags.in_air = 1;
   flags.on_ground = 0;
   flags.home_valid = true;
-  flags.gps_valid = true;
+  flags.gps_valid = flags.gps_usable = true;
   set_altitude_source(true);
   state.altitude = altitude;
   state.throttle = 0.5f;
@@ -2397,11 +2456,11 @@ void test_navigation_ground_effect_ends_after_throttle_up(void) {
 void test_navigation_rth_switch_starts_once_possible(void) {
   const uint32_t rth_switch = 1U << AUX_RETURN_TO_HOME;
   mission_test_airborne(12);
-  flags.gps_valid = false;
+  flags.gps_valid = flags.gps_usable = false;
   state.aux_active = rth_switch;
   mission_step();
   TEST_ASSERT_EQUAL(NAV_STATE_INACTIVE, state.nav_state);
-  flags.gps_valid = true;
+  flags.gps_valid = flags.gps_usable = true;
   mission_step();
   TEST_ASSERT_EQUAL(NAV_STATE_CLIMB, state.nav_state);
 
@@ -2746,11 +2805,11 @@ void test_navigation_abort_does_not_hold_with_the_mission_switch(void) {
   TEST_ASSERT_EQUAL(NAV_TARGET_MISSION, state.nav_target);
 
   // GPS lost for longer than the pause gives up the mission.
-  flags.gps_valid = false;
+  flags.gps_valid = flags.gps_usable = false;
   for (int i = 0; i < 1100 && state.nav_state != NAV_STATE_ABORTED; i++)
     mission_step();
   TEST_ASSERT_EQUAL(NAV_STATE_ABORTED, state.nav_state);
-  flags.gps_valid = true;
+  flags.gps_valid = flags.gps_usable = true;
   mission_step();
   TEST_ASSERT_EQUAL(NAV_STATE_INACTIVE, state.nav_state);
   TEST_ASSERT_FALSE(flags.guided_ready);
@@ -3264,7 +3323,7 @@ void test_navigation_takeoff_stick_abort_revokes_guided_authority(void) {
   flags.in_air = 0;
   flags.on_ground = 1;
   flags.home_valid = true;
-  flags.gps_valid = true;
+  flags.gps_valid = flags.gps_usable = true;
   flags.altitude_valid = true;
   state.position = {0, 0};
   nav_test_set_vertical(0, 0);
@@ -3375,6 +3434,10 @@ extern void test_navigation_motor_loop_baro_drift();
 extern void test_navigation_motor_loop_gps_altitude_off();
 extern void test_navigation_motor_loop_home_altitude_averaged();
 extern void test_navigation_motor_loop_home_after_arming();
+extern void test_navigation_motor_loop_failsafe_waits_out_gps_loss();
+extern void test_navigation_motor_loop_failsafe_rth_on_distrusted_gps();
+extern void test_navigation_motor_loop_failsafe_rth_gps_stall();
+extern void test_navigation_motor_loop_failsafe_rth_after_turn();
 extern void test_motor_voltage_compensation();
 
 int main() {
@@ -3422,6 +3485,8 @@ int main() {
   RUN_TEST(test_navigation_flapping_link_does_not_interrupt_rth);
   RUN_TEST(test_navigation_failsafe_rth_gives_up_with_stage2);
   RUN_TEST(test_navigation_failsafe_rth_disarms_after_crash);
+  RUN_TEST(test_navigation_failsafe_waits_for_gps);
+  RUN_TEST(test_navigation_failsafe_gps_wait_disarms_after_crash);
   RUN_TEST(test_navigation_failsafe_holds_pilot_throttle_instead_of_idle);
   RUN_TEST(test_navigation_failsafe_on_ground_keeps_idle);
   RUN_TEST(test_navigation_failsafe_hold_levels_in_acro);
@@ -3525,6 +3590,10 @@ int main() {
   RUN_TEST(test_navigation_motor_loop_gps_altitude_off);
   RUN_TEST(test_navigation_motor_loop_home_altitude_averaged);
   RUN_TEST(test_navigation_motor_loop_home_after_arming);
+  RUN_TEST(test_navigation_motor_loop_failsafe_waits_out_gps_loss);
+  RUN_TEST(test_navigation_motor_loop_failsafe_rth_on_distrusted_gps);
+  RUN_TEST(test_navigation_motor_loop_failsafe_rth_gps_stall);
+  RUN_TEST(test_navigation_motor_loop_failsafe_rth_after_turn);
   RUN_TEST(test_motor_voltage_compensation);
   return UNITY_END();
 }

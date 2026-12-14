@@ -1111,6 +1111,11 @@ static void nav_update_poshold(float dt, uint32_t now_ms) {
   flags.nav_target_altitude_valid = flags.altitude_valid;
 }
 
+// A return flies on any usable position; every other target needs a trusted one.
+static bool nav_target_gps_ok() {
+  return state.nav_target == NAV_TARGET_HOME ? flags.gps_usable : flags.gps_valid;
+}
+
 // Run the active phase. Returns false once it gave up.
 static bool nav_update_phase(float dt, uint32_t now_ms) {
   switch (state.nav_state) {
@@ -1286,7 +1291,7 @@ static void nav_update_control(float dt) {
 
   // A landing needs no GPS to finish: it descends level where it is.
   const bool landing = state.nav_state == NAV_STATE_LAND && flags.altitude_valid;
-  if (!landing && (!flags.altitude_valid || !flags.gps_valid)) {
+  if (!landing && (!flags.altitude_valid || !nav_target_gps_ok())) {
     if (!guide.pause.active) {
       guide.pause = {.active = true, .started_ms = now_ms, .altitude = state.altitude};
       nav_reset_horizontal();
@@ -1360,10 +1365,16 @@ static void nav_update_control(float dt) {
   }
 }
 
-static bool nav_can_start() {
+// What starting navigation needs besides GPS.
+static bool nav_can_start_with_gps() {
   // Any distance is acceptable: close to home, RTH climbs and holds position.
-  return state.nav_state != NAV_STATE_ABORTED && flags.home_valid && flags.gps_valid && flags.altitude_valid &&
+  return state.nav_state != NAV_STATE_ABORTED && flags.home_valid && flags.altitude_valid &&
          profile.navigation.throttle_min < profile.navigation.throttle_max;
+}
+
+// Missions, guided flight and takeoffs need a trusted position.
+static bool nav_can_start() {
+  return flags.gps_valid && nav_can_start_with_gps();
 }
 
 static bool nav_airborne() {
@@ -1403,7 +1414,7 @@ static void nav_rth_start() {
   // needs no home; without one it keeps holding.
   if (state.nav_target == NAV_TARGET_HOME) {
     const bool returning = state.nav_state >= NAV_STATE_CLIMB && state.nav_state != NAV_STATE_POSHOLD;
-    if (returning || !flags.in_air || !nav_can_start())
+    if (returning || !flags.in_air || !flags.gps_usable || !nav_can_start_with_gps())
       return;
     nav_take_control();
   }
@@ -1716,6 +1727,8 @@ void nav_update_multi(float dt) {
     flags.guided_ready = false;
     flags.mission_engaged = false;
   }
+  // Either side of the launch height: below it, the craft flies down a slope.
+  flags.rth_awaits_gps = !flags.gps_usable && nav_can_start_with_gps() && fabsf(state.altitude) >= MISSION_START_MIN_ALTITUDE;
   nav_update_failsafe_hold(dt);
   nav_update_ground_effect(dt);
   // Publish applied requests in every phase, including acquisition and failure.

@@ -33,6 +33,7 @@
 //        add the battery (unfiltered voltage and current, consumed charge) and velocity (north, east, up
 //        estimate) fields after RX link.
 //        P-frame output and debug arrays end at the last changed value; missing values are unchanged.
+//        the GPS fix status carries whether RTH can use the fix.
 // 0.1.0: initial versioned blackbox format.
 #define BLACKBOX_VERSION MAKE_SEMVER(0, 2, 0)
 
@@ -105,6 +106,8 @@ typedef enum {
   BBOX_GPS_VALID = 0x1 << 1,      // flags.gps_valid: navigation accepts the fix
   BBOX_GPS_HOME_VALID = 0x1 << 2, // flags.home_valid
   BBOX_GPS_GLITCH = 0x1 << 3,     // flags.gps_glitch
+  // Bits 4-7 are the jamming and spoofing states below.
+  BBOX_GPS_USABLE = 0x1 << 8,     // flags.gps_usable: good enough to fly home by
 } blackbox_gps_flag_t;
 static constexpr uint32_t BBOX_GPS_JAMMING_SHIFT = 4;  // gps_jamming_t, 2 bits
 static constexpr uint32_t BBOX_GPS_SPOOFING_SHIFT = 6; // gps_spoofing_t, 2 bits

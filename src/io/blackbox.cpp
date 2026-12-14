@@ -651,6 +651,7 @@ __attribute__((noinline)) static void blackbox_capture_frame() {
                             (flags.gps_valid ? BBOX_GPS_VALID : 0) |
                             (flags.home_valid ? BBOX_GPS_HOME_VALID : 0) |
                             (flags.gps_glitch ? BBOX_GPS_GLITCH : 0) |
+                            (flags.gps_usable ? BBOX_GPS_USABLE : 0) |
                             state.gps_health.jamming << BBOX_GPS_JAMMING_SHIFT |
                             state.gps_health.spoofing << BBOX_GPS_SPOOFING_SHIFT),
         .satellites = state.gps_sats,

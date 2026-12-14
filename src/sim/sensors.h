@@ -24,9 +24,10 @@ double sim_noise(unsigned sample, unsigned axis);
 
 // A complete UBX NAV-PVT frame.
 void sim_nav_pvt(sim_nav_pvt_t &packet, const sim_solution_t &solution, uint32_t time_ms);
-// The frame of a good 3D fix. The velocity carries 0.06 m/s
-// of sinusoidal error plus uniform noise of the given amplitude (m/s).
-void sim_nav_pvt(sim_nav_pvt_t &packet, const sim_fix_t &fix, uint32_t time_ms, unsigned sample, double velocity_noise);
+// The frame of a 3D fix reporting the given horizontal accuracy (m). The
+// velocity carries 0.06 m/s of sinusoidal error plus uniform noise of the
+// given amplitude (m/s).
+void sim_nav_pvt(sim_nav_pvt_t &packet, const sim_fix_t &fix, uint32_t time_ms, unsigned sample, double velocity_noise, double accuracy = 0.5);
 
 // The sensor behind gyro_read() in sitl builds (USE_SIM): rates (rad/s) and specific
 // force (g) in the firmware's axes. It is mounted unrotated, with the bias

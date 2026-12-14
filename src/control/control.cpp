@@ -86,13 +86,17 @@ static struct {
 // Throttle must have been low this long before a link loss to treat the
 // vehicle as landed; a landed vehicle keeps the idle-then-disarm procedure.
 #define FAILSAFE_THROTTLE_LOW_TIME_US 10000000U
-// Navigation flies self-level, so a tilt beyond this held for the crash time
-// means the vehicle is down; failsafe RTH would otherwise run its motors on.
+// Navigation and the failsafe hold fly self-level, so a tilt beyond this held
+// for the crash time means the vehicle is down; they would otherwise run its
+// motors on.
 #define FAILSAFE_CRASH_MIN_TILT 0.34f // cos(70 degrees)
 #define FAILSAFE_CRASH_TIME_US 1000000U
+// Stage 1 lasts this long instead while RTH only waits for GPS. A lost fix may
+// return within seconds, and RTH underway waits as long for it.
+static constexpr uint32_t FAILSAFE_GPS_WAIT_TIME_US = 10000000;
 
 static uint32_t failsafe_throttle_up_us = 0;
-static uint32_t failsafe_upright_us = 0; // last time navigation owning a loss was not tilted beyond the crash limit
+static uint32_t failsafe_upright_us = 0; // last time navigation owning a loss, or the failsafe hold, was not tilted beyond the crash limit
 #endif
 #if defined(VEHICLE_MULTI) || defined(VEHICLE_WING)
 static failsafe_recovery_t failsafe_rth_recovery;
@@ -265,13 +269,17 @@ static bool failsafe_airborne(uint32_t now_us) {
           (now_us - failsafe_throttle_up_us) < FAILSAFE_THROTTLE_LOW_TIME_US);
 }
 
+static bool failsafe_flying() {
+  return state.failsafe_owner != FAILSAFE_OWNER_NONE || flags.failsafe_hold;
+}
+
 static void failsafe_update_upright(uint32_t now_us) {
-  if (state.failsafe_owner == FAILSAFE_OWNER_NONE || state.GEstG.yaw / ACC_1G > FAILSAFE_CRASH_MIN_TILT)
+  if (!failsafe_flying() || state.GEstG.yaw / ACC_1G > FAILSAFE_CRASH_MIN_TILT)
     failsafe_upright_us = now_us;
 }
 
 static bool failsafe_navigation_crashed(uint32_t now_us) {
-  return state.failsafe_owner != FAILSAFE_OWNER_NONE && now_us - failsafe_upright_us >= FAILSAFE_CRASH_TIME_US;
+  return failsafe_flying() && now_us - failsafe_upright_us >= FAILSAFE_CRASH_TIME_US;
 }
 #endif
 
@@ -394,7 +402,12 @@ COLD_CODE static void failsafe_update_signal_lost(uint32_t now_us) {
   // A mission that ended during the loss starts the procedure there.
   const uint32_t stage1_us = failsafe_mission.handed_over ? now_us - failsafe_mission.handover_us
                                                           : loss_us - FAILSAFE_HOLD_TIME_US;
-  if (stage1_us < FAILSAFE_STAGE2_TIME_US) {
+  uint32_t stage1_time_us = FAILSAFE_STAGE2_TIME_US;
+#ifdef VEHICLE_MULTI
+  if (flags.failsafe_hold && profile.navigation.rth_on_failsafe && flags.rth_awaits_gps)
+    stage1_time_us = FAILSAFE_GPS_WAIT_TIME_US;
+#endif
+  if (stage1_us < stage1_time_us) {
     flags.failsafe = 1;
     flags.failsafe_outputs_blocked = 0;
     failsafe_set_phase(FAILSAFE_PHASE_STAGE1_GUARD, now_us);
