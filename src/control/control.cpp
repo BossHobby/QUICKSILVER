@@ -251,6 +251,12 @@ static void failsafe_update_mission(uint32_t now_us) {
   }
   if (!flags.mission_engaged || !flags.arm_state || flags.rx_ready != 1) {
     state.failsafe_owner = FAILSAFE_OWNER_NONE;
+#ifdef VEHICLE_MULTI
+    // Navigation turned the mission into a return: failsafe RTH owns it, also
+    // while a link that is back still waits for the sticks.
+    if (state.nav_state >= NAV_STATE_CLIMB && state.nav_target == NAV_TARGET_HOME)
+      state.failsafe_owner = FAILSAFE_OWNER_RTH;
+#endif
     failsafe_mission = {};
     if (flags.failsafe_signal_lost) {
       failsafe_mission.handed_over = true;
@@ -419,8 +425,9 @@ COLD_CODE static void failsafe_update_signal_lost(uint32_t now_us) {
 }
 
 #ifdef VEHICLE_MULTI
-// Failsafe navigation that stays tilted over has crashed: drop the outputs.
+// Failsafe navigation or hold that stays tilted over has crashed: drop the outputs.
 COLD_CODE static void failsafe_navigation_crash_disarm(uint32_t now_us) {
+  failsafe_clear_stage1_fallback();
   failsafe_rth_recovery = {};
   failsafe_mission = {};
   state.failsafe_owner = FAILSAFE_OWNER_NONE;

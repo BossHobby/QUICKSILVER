@@ -193,7 +193,7 @@ static struct {
   bool jumped;      // a fix jumped beyond NAV_GPS_MAX_POSITION_JUMP from the previous one
   uint32_t jump_ms; // epoch of the latest such fix
   vec3_t velocity;     // of the latest fix
-  uint32_t changed_ms; // epoch of the latest fix whose velocity changed, or was zero
+  uint32_t changed_ms; // epoch of the latest fix whose position or velocity changed, or whose velocity was zero
 } gps;
 
 // The navigation estimate, earth frame north, east, up. Heights are relative
@@ -636,7 +636,8 @@ static void nav_update_gps_sanity(void) {
   gps.checked_ms = state.gps_last_update_ms;
 
   const vec3_t change = state.gps_velocity - gps.velocity;
-  if (!gps.position_valid || vec3_dot(change, change) > 0.0f || vec3_dot(gps.velocity, gps.velocity) == 0.0f)
+  const bool moved = state.gps_coord.lat != gps.position.lat || state.gps_coord.lon != gps.position.lon;
+  if (!gps.position_valid || moved || vec3_dot(change, change) > 0.0f || vec3_dot(gps.velocity, gps.velocity) == 0.0f)
     gps.changed_ms = state.gps_last_update_ms;
   gps.velocity = state.gps_velocity;
 
@@ -662,15 +663,16 @@ static float nav_position_error(uint32_t now_ms) {
 }
 
 // Navigation accepts the position by its estimated error and the trust in
-// GPS, and not while a position jump is settling. Home needs more.
+// GPS, and not while a position jump is settling or the receiver is frozen.
+// Home needs more.
 static void nav_update_gps_valid(void) {
   state.gps_position_error = nav_position_error(time_millis());
   const bool held = flags.gps_valid;
-  flags.gps_valid = gps.position_valid && !gps.jumped &&
-                    state.gps_trust >= (held ? GPS_TRUST_HOLD : GPS_TRUST_VALID) &&
-                    state.gps_position_error < (held ? GPS_ERROR_HOLD : GPS_ERROR_VALID);
   const bool frozen = gps.checked_ms - gps.changed_ms >= GPS_FROZEN_MS;
   flags.gps_usable = gps.position_valid && !gps.jumped && !frozen && state.gps_position_error < GPS_ERROR_USABLE;
+  flags.gps_valid = flags.gps_usable &&
+                    state.gps_trust >= (held ? GPS_TRUST_HOLD : GPS_TRUST_VALID) &&
+                    state.gps_position_error < (held ? GPS_ERROR_HOLD : GPS_ERROR_VALID);
   flags.gps_home_ready = flags.gps_valid && state.gps_position_error < GPS_ERROR_HOME && state.gps_sats >= GPS_HOME_MIN_SATS;
 }
 

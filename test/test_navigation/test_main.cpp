@@ -977,6 +977,15 @@ void test_navigation_failsafe_waits_for_gps(void) {
     TEST_ASSERT_UINT32_WITHIN_MESSAGE(30, test.drop_ms, ms, test.name);
     TEST_ASSERT_EQUAL_MESSAGE(FAILSAFE_PHASE_STAGE2_DROP, state.failsafe_phase, test.name);
   }
+  // Settling slightly below the start height once holding does not cut the wait short.
+  start_gps_wait(2.3f);
+  profile.navigation.rth_on_failsafe = true;
+  unsigned ms = 0;
+  for (; ms < 500; ms += 10) gps_wait_step();
+  TEST_ASSERT_TRUE(flags.failsafe_hold);
+  state.altitude = 1.8f;
+  for (; ms < 20000 && flags.arm_state; ms += 10) gps_wait_step();
+  TEST_ASSERT_UINT32_WITHIN_MESSAGE(30, 10300, ms, "settling below 2 m keeps waiting");
   profile.navigation.rth_on_failsafe = rth_on_failsafe;
 }
 
@@ -990,6 +999,58 @@ void test_navigation_failsafe_gps_wait_disarms_after_crash(void) {
   for (int i = 0; i < 10; i++) gps_wait_step();
   TEST_ASSERT_FALSE(flags.arm_state);
   TEST_ASSERT_TRUE(flags.failsafe_outputs_blocked);
+  TEST_ASSERT_FALSE(flags.controls_override);
+
+  // Recovering the link after the crash leaves pilot inputs un-overridden.
+  set_tilt(0, 0);
+  flags.failsafe_signal_lost = 0;
+  for (int i = 0; i < 100; i++) gps_wait_step();
+  TEST_ASSERT_FALSE(flags.failsafe);
+  TEST_ASSERT_FALSE(flags.controls_override);
+}
+
+void test_navigation_frozen_gps_invalidates_both_flags(void) {
+  navigation_test_setup();
+  time_test_set_us(1000000);
+  state.gps_horizontal_accuracy = 1;
+  state.gps_speed_accuracy = 0.2f;
+  state.gps_velocity = {{5.0f, 0.0f, 0.0f}};
+  state.gps_speed = 5.0f;
+  float north = 0.0f;
+  // Constant velocity with advancing position stays valid and usable.
+  for (int i = 0; i < 1000; i++) {
+    time_test_advance_us(1000);
+    north += 5.0f * 0.001f;
+    if (time_millis() % 100 == 0) {
+      state.gps_coord.lat = (int32_t)lroundf(north / METERS_PER_DEGREE_LAT * 1e7f);
+      state.gps_last_update_ms = time_millis();
+    }
+    state.accel_raw = (vec3_t){{0, 0, 1}};
+    nav_update();
+  }
+  TEST_ASSERT_TRUE(flags.gps_valid);
+  TEST_ASSERT_TRUE(flags.gps_usable);
+
+  // Freezing both position and velocity invalidates both flags at 500 ms.
+  for (int i = 0; i < 600; i++) {
+    time_test_advance_us(1000);
+    if (time_millis() % 100 == 0)
+      state.gps_last_update_ms = time_millis();
+    state.accel_raw = (vec3_t){{0, 0, 1}};
+    nav_update();
+  }
+  TEST_ASSERT_FALSE(flags.gps_usable);
+  TEST_ASSERT_FALSE(flags.gps_valid);
+
+  // Unfreezing restores both.
+  north += 1.0f;
+  state.gps_coord.lat = (int32_t)lroundf(north / METERS_PER_DEGREE_LAT * 1e7f);
+  state.gps_velocity.north = 4.5f;
+  time_test_advance_us(100000);
+  state.gps_last_update_ms = time_millis();
+  nav_update();
+  TEST_ASSERT_TRUE(flags.gps_usable);
+  TEST_ASSERT_TRUE(flags.gps_valid);
 }
 
 void test_navigation_failsafe_rth_disarms_after_crash(void) {
@@ -1351,7 +1412,10 @@ static void sim_horizontal(float heading_confidence, uint32_t glitch_ms, float *
     const float accel = t < 4 ? 2.0f : 0.0f;
     const float velocity = 2.0f * MIN(t, 4.0f);
     if (time_millis() % 100 == 0) {
-      const float measured = 2.0f * constrain(t - 0.12f, 0.0f, 4.0f);
+      const float mt = MAX(t - 0.12f, 0.0f);
+      const float measured = 2.0f * MIN(mt, 4.0f);
+      const float pos = mt < 4.0f ? mt * mt : 16.0f + 8.0f * (mt - 4.0f);
+      state.gps_coord.lat = (int32_t)lroundf(pos / METERS_PER_DEGREE_LAT * 1e7f);
       state.gps_velocity.north = measured + (time_millis() - start_ms == glitch_ms ? 5.0f : 0.0f);
       state.gps_last_update_ms = time_millis();
     }
@@ -1389,6 +1453,7 @@ static float sim_velocity_step(float speed_accuracy) {
       if (i > 500) {
         state.gps_speed_accuracy = speed_accuracy;
         state.gps_velocity.north = 0.8f;
+        state.gps_coord.lat = (int32_t)lroundf(0.8f * (i - 500) * 0.001f / METERS_PER_DEGREE_LAT * 1e7f);
       }
       state.gps_last_update_ms = time_millis();
     }
@@ -2398,6 +2463,75 @@ void test_navigation_mission_link_loss_disarms_after_crash(void) {
   TEST_ASSERT_NOT_EQUAL(FAILSAFE_OWNER_MISSION, state.failsafe_owner);
   set_tilt(0.0f, 0.0f);
   flags.failsafe_signal_lost = 0;
+}
+
+void test_navigation_mission_link_loss_distrusted_gps_returns_home(void) {
+  mission_link_start();
+  profile.navigation.rth_on_failsafe = true;
+  flags.failsafe_signal_lost = 1;
+  for (int i = 0; i < 100; i++)
+    mission_link_step();
+  TEST_ASSERT_EQUAL(FAILSAFE_OWNER_MISSION, state.failsafe_owner);
+
+  // GPS becomes distrusted but remains usable: after the mission pause, hand
+  // over to failsafe RTH instead of aborting into stage 2 drop.
+  flags.gps_valid = false;
+  flags.gps_usable = true;
+  for (int i = 0; i < 1050; i++)
+    mission_link_step();
+  TEST_ASSERT_TRUE(flags.arm_state);
+  TEST_ASSERT_FALSE(flags.failsafe_outputs_blocked);
+  TEST_ASSERT_EQUAL(FAILSAFE_OWNER_RTH, state.failsafe_owner);
+  TEST_ASSERT_EQUAL(NAV_TARGET_HOME, state.nav_target);
+  TEST_ASSERT_EQUAL(NAV_STATE_CLIMB, state.nav_state);
+  flags.failsafe_signal_lost = 0;
+}
+
+// The link is back but the pilot has not moved a stick yet: the return keeps
+// the controls, as the mission would have.
+void test_navigation_mission_distrusted_gps_return_waits_for_sticks(void) {
+  mission_link_start();
+  profile.navigation.rth_on_failsafe = true;
+  flags.failsafe_signal_lost = 1;
+  for (int i = 0; i < 100; i++)
+    mission_link_step();
+  flags.failsafe_signal_lost = 0;
+  flags.gps_valid = false;
+  flags.gps_usable = true;
+  for (int i = 0; i < 1050; i++)
+    mission_link_step();
+  TEST_ASSERT_EQUAL(FAILSAFE_OWNER_RTH, state.failsafe_owner);
+  TEST_ASSERT_EQUAL(NAV_STATE_CLIMB, state.nav_state);
+  TEST_ASSERT_TRUE(flags.controls_override);
+
+  state.rx.roll = 0.5f;
+  for (int i = 0; i < 100; i++)
+    mission_link_step();
+  TEST_ASSERT_EQUAL(FAILSAFE_OWNER_NONE, state.failsafe_owner);
+  TEST_ASSERT_FALSE(flags.controls_override);
+  state.rx.roll = 0.0f;
+}
+
+// Navigation that already failed gives up; distrusted GPS does not retry it.
+void test_navigation_mission_failure_is_not_retried_on_distrusted_gps(void) {
+  const nav_state_t failures[] = {NAV_STATE_NAV_FAILED, NAV_STATE_HEADING_FAILED};
+  for (const nav_state_t failure : failures) {
+    mission_link_start();
+    profile.navigation.rth_on_failsafe = true;
+    flags.failsafe_signal_lost = 1;
+    for (int i = 0; i < 100; i++)
+      mission_link_step();
+    TEST_ASSERT_EQUAL(FAILSAFE_OWNER_MISSION, state.failsafe_owner);
+    state.nav_state = failure;
+    flags.gps_valid = false;
+    flags.gps_usable = true;
+    for (int i = 0; i < 1050; i++)
+      mission_link_step();
+    TEST_ASSERT_EQUAL(NAV_STATE_ABORTED, state.nav_state);
+    TEST_ASSERT_NOT_EQUAL(FAILSAFE_OWNER_RTH, state.failsafe_owner);
+    flags.failsafe_signal_lost = 0;
+    navigation_test_setup();
+  }
 }
 
 // Ground effect lasts from arming until clear of the ground, once per arm.
@@ -3417,6 +3551,7 @@ extern void test_navigation_motor_loop_gusty_cruise();
 extern void test_navigation_motor_loop_pass_mission();
 extern void test_navigation_motor_loop_arc_mission();
 extern void test_navigation_motor_loop_long_arc();
+extern void test_navigation_motor_loop_long_leg_sway();
 extern void test_navigation_motor_loop_takeoff_and_land();
 extern void test_navigation_motor_loop_land_with_disturbed_barometer();
 extern void test_navigation_motor_loop_takeoff_stick_abort();
@@ -3487,6 +3622,7 @@ int main() {
   RUN_TEST(test_navigation_failsafe_rth_disarms_after_crash);
   RUN_TEST(test_navigation_failsafe_waits_for_gps);
   RUN_TEST(test_navigation_failsafe_gps_wait_disarms_after_crash);
+  RUN_TEST(test_navigation_frozen_gps_invalidates_both_flags);
   RUN_TEST(test_navigation_failsafe_holds_pilot_throttle_instead_of_idle);
   RUN_TEST(test_navigation_failsafe_on_ground_keeps_idle);
   RUN_TEST(test_navigation_failsafe_hold_levels_in_acro);
@@ -3507,6 +3643,9 @@ int main() {
   RUN_TEST(test_navigation_mission_link_recovery_keeps_the_mission_switch);
   RUN_TEST(test_navigation_mission_return_keeps_a_link_loss);
   RUN_TEST(test_navigation_mission_link_loss_disarms_after_crash);
+  RUN_TEST(test_navigation_mission_link_loss_distrusted_gps_returns_home);
+  RUN_TEST(test_navigation_mission_distrusted_gps_return_waits_for_sticks);
+  RUN_TEST(test_navigation_mission_failure_is_not_retried_on_distrusted_gps);
   RUN_TEST(test_navigation_mission_switch_ends_the_final_return);
   RUN_TEST(test_navigation_mission_link_loss_holds_altitude_with_low_stick);
   RUN_TEST(test_navigation_ground_effect_ends_clear_of_the_ground);
@@ -3573,6 +3712,7 @@ int main() {
   RUN_TEST(test_navigation_motor_loop_pass_mission);
   RUN_TEST(test_navigation_motor_loop_arc_mission);
   RUN_TEST(test_navigation_motor_loop_long_arc);
+  RUN_TEST(test_navigation_motor_loop_long_leg_sway);
   RUN_TEST(test_navigation_motor_loop_takeoff_and_land);
   RUN_TEST(test_navigation_motor_loop_land_with_disturbed_barometer);
   RUN_TEST(test_navigation_motor_loop_takeoff_stick_abort);

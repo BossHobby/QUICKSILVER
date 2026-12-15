@@ -81,9 +81,14 @@ static constexpr uint32_t DIVERGE_TIMEOUT_MS = 3000U;
 static constexpr float MISSION_START_MIN_ALTITUDE = 2.0f; // meters above launch
 
 // Leg lines steer toward a carrot this far ahead on the line, and never
-// closer than the line itself, so an intercept is at most 45 degrees.
+// closer than the line itself, so an intercept is at most 45 degrees. A long
+// lead eases back onto the line instead of banking after every meter of GPS
+// error.
 static constexpr float CARROT_LEAD_MIN = 6.0f;  // meters
-static constexpr float CARROT_LEAD_TIME = 1.5f; // seconds at the desired speed
+static constexpr float CARROT_LEAD_TIME = 3.0f; // seconds at the desired speed
+// The carrot moves back from the line by this many seconds of the speed
+// toward it, so the intercept eases off before it overshoots the line.
+static constexpr float CROSS_TRACK_DAMPING = 1.0f; // seconds
 static constexpr float CARROT_LEAD_MAX = 30.0f; // meters
 
 // An arc is flown no faster than turns at this acceleration, within what the
@@ -251,9 +256,10 @@ static struct {
     vec2_t delta;           // meters to the target
     vec2_t path;            // what steering closes: delta, or along dir the meters of arc left to fly
     vec2_t dir;             // unit direction steering flies, toward the carrot or the target
-    float course;           // degrees of that direction; the nose follows it
+    float course;           // degrees of that direction
+    float nose;             // degrees the nose follows: course, or the line itself
     float turn_rate;        // radians/s the course turns at round an arc, positive clockwise
-    float heading_error;    // degrees from the heading to course, -180..180
+    float heading_error;    // degrees from the heading to nose, -180..180
   } steer;
   struct {
     uint32_t started_ms; // throttle stick raised
@@ -368,8 +374,9 @@ static void nav_start_leg() {
 }
 
 // Steer along the leg line toward a carrot one lead ahead of the closest
-// point on it, or straight at the target within a lead of it. An arc is
-// followed the same way, along its tangent at the closest point.
+// point on it, eased by the speed toward the line, or straight at the target
+// within a lead of it. An arc is followed the same way, along its
+// tangent at the closest point.
 static void nav_update_course() {
   const vec2_t delta = nav_position_delta(state.position, state.nav_target_position);
   guide.steer.leg = {};
@@ -379,6 +386,7 @@ static void nav_update_course() {
 
   vec2_t aim = delta;
   bool carrot = false;
+  bool line = false; // on a straight leg, short of its last lead
   if (guide.leg.line) {
     const nav_leg_position_t leg = nav_leg_position();
     guide.steer.leg = leg;
@@ -393,21 +401,32 @@ static void nav_update_course() {
       guide.steer.path = aim * (MAX(leg.left, aim_mag) / aim_mag);
       guide.steer.turn_rate = leg.curvature * speed;
     } else if (leg.left > lead) {
-      aim = leg.cross + leg.tangent * lead;
+      // Ease the intercept by the speed toward the line, never past the line:
+      // moving away, or across a new leg out of a corner, the carrot already
+      // turns back.
+      const float offset = vec2_magnitude(leg.cross);
+      vec2_t cross = leg.cross;
+      if (offset > 0.01f) {
+        const float closing = vec2_dot(vec3_horizontal(state.velocity), leg.cross) / offset;
+        cross = leg.cross * (1.0f - MIN(MAX(closing, 0.0f) * CROSS_TRACK_DAMPING, offset) / offset);
+      }
+      aim = cross + leg.tangent * lead;
       carrot = true;
+      line = true;
     }
   }
   const float aim_length = vec2_magnitude(aim);
   guide.steer.dir = aim_length > 0.01f ? aim * (1.0f / aim_length) : vec2_t{};
   // Aimed at the target, the nose follows its published bearing.
   guide.steer.course = carrot ? normalize_rad(atan2approx_rad(aim.east, aim.north)) * RADTODEG : state.nav_target_bearing;
-  // Course and heading both lie in 0..360.
-  float heading_error = guide.steer.course - state.heading;
-  if (heading_error > 180.0f)
-    heading_error -= 360.0f;
-  else if (heading_error < -180.0f)
-    heading_error += 360.0f;
-  guide.steer.heading_error = heading_error;
+  // Along a line the nose holds the line, as a pilot flies one: corrections
+  // back onto it roll the vehicle without swinging the nose. Round an arc it
+  // turns with the course.
+  guide.steer.nose = line ? normalize_rad(atan2approx_rad(guide.steer.leg.tangent.east, guide.steer.leg.tangent.north)) * RADTODEG
+                          : guide.steer.course;
+  state.nav_course_offset = wrap_rad((guide.steer.course - guide.steer.nose) * DEGTORAD) * RADTODEG;
+  // Nose and heading both lie in 0..360.
+  guide.steer.heading_error = wrap_rad((guide.steer.nose - state.heading) * DEGTORAD) * RADTODEG;
 }
 
 static float nav_heading_error() {
@@ -496,6 +515,7 @@ static void nav_reset_horizontal() {
   guide.horizontal = {};
   nav_velocity = {};
   state.nav_yaw_rate = 0.0f;
+  state.nav_course_offset = 0.0f;
   state.rx_override.roll = state.rx_override.pitch = state.rx_override.yaw = 0.0f;
 }
 
@@ -802,6 +822,7 @@ static void nav_stop() {
   nav_clear_target();
   nav_update_target();
   state.nav_yaw_rate = 0.0f;
+  state.nav_course_offset = 0.0f;
 }
 
 static void nav_abort() {
@@ -1260,6 +1281,18 @@ static bool nav_update_phase(float dt, uint32_t now_ms) {
   }
 }
 
+// Navigation gave up on the target and only holds until it aborts.
+static bool nav_failed() {
+  return state.nav_state == NAV_STATE_NAV_FAILED || state.nav_state == NAV_STATE_HEADING_FAILED;
+}
+
+// A mission flying through a link loss returns home on a GPS position that is
+// only distrusted, unless navigation already failed.
+static bool nav_mission_can_return() {
+  return state.failsafe_owner == FAILSAFE_OWNER_MISSION && state.nav_target != NAV_TARGET_HOME && !nav_failed() &&
+         profile.navigation.rth_on_failsafe && flags.gps_usable && flags.altitude_valid && flags.home_valid;
+}
+
 static void nav_update_control(float dt) {
   const uint32_t now_ms = time_millis();
 
@@ -1297,7 +1330,13 @@ static void nav_update_control(float dt) {
       nav_reset_horizontal();
     }
     if (now_ms - guide.pause.started_ms >= SENSOR_LOSS_TIMEOUT_MS) {
-      nav_abort();
+      // Aborting a mission during a link loss would end in a stage 2 drop.
+      if (nav_mission_can_return()) {
+        guide.pause.active = false;
+        nav_begin_return(now_ms);
+      } else {
+        nav_abort();
+      }
       return;
     }
     // Level and hold a latched altitude while the sensor may return. Without
@@ -1560,9 +1599,8 @@ static void nav_update_request() {
 // can still stop or recall the vehicle. A navigation failure holds until it
 // gives up; commands cannot restart it. A takeoff finishes its climb first.
 static bool nav_guided_ready() {
-  const bool failed = state.nav_state == NAV_STATE_NAV_FAILED || state.nav_state == NAV_STATE_HEADING_FAILED;
   const bool guided = state.nav_state >= NAV_STATE_CLIMB && state.nav_state != NAV_STATE_POSHOLD;
-  return nav.guided_granted && !rx_aux_on(AUX_RETURN_TO_HOME) && !flags.failsafe && !failed && !nav_taking_off() &&
+  return nav.guided_granted && !rx_aux_on(AUX_RETURN_TO_HOME) && !flags.failsafe && !nav_failed() && !nav_taking_off() &&
          (guided || (nav_airborne() && nav_can_start()));
 }
 
@@ -1642,7 +1680,7 @@ nav_command_result_t nav_mission_replace(const mission_t *updated) {
     return NAV_RESULT_OK;
   }
   // A navigation failure keeps its latched hold until it gives up.
-  if (state.nav_state == NAV_STATE_NAV_FAILED || state.nav_state == NAV_STATE_HEADING_FAILED) {
+  if (nav_failed()) {
     nav_update_target();
     return NAV_RESULT_OK;
   }
@@ -1727,9 +1765,13 @@ void nav_update_multi(float dt) {
     flags.guided_ready = false;
     flags.mission_engaged = false;
   }
-  // Either side of the launch height: below it, the craft flies down a slope.
-  flags.rth_awaits_gps = !flags.gps_usable && nav_can_start_with_gps() && fabsf(state.altitude) >= MISSION_START_MIN_ALTITUDE;
   nav_update_failsafe_hold(dt);
+  // Either side of the launch height: below it, the craft flies down a slope.
+  // Once holding, judge by the latched altitude so settling near the floor
+  // does not cut the wait short.
+  const float wait_altitude = nav.hold.active ? nav.hold.altitude : state.altitude;
+  flags.rth_awaits_gps = flags.in_air && !flags.gps_usable && nav_can_start_with_gps() &&
+                         fabsf(wait_altitude) >= MISSION_START_MIN_ALTITUDE;
   nav_update_ground_effect(dt);
   // Publish applied requests in every phase, including acquisition and failure.
   blackbox_set_debug(BBOX_DEBUG_NAVIGATION, 14, (int16_t)(state.rx_override.pitch * 1000));

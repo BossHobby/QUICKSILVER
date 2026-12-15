@@ -168,8 +168,8 @@ typedef struct {
   // Flight navigation status. Shared navigation owns the sensor checks and
   // home; gps_valid and home_valid are clear without a GPS port.
   uint8_t altitude_valid : 1; // altitude and climb rate are aided: a finite barometer sample at most BARO_STALE_MS old, checked at the 10 ms navigation cadence
-  uint8_t gps_valid : 1;      // a fresh lock, state.gps_position_error and state.gps_trust are sufficient, and no position jump is settling
-  uint8_t gps_usable : 1;     // good enough to fly home by: a fresh lock that is not frozen and a coarse state.gps_position_error, whatever state.gps_trust
+  uint8_t gps_valid : 1;      // gps_usable with sufficient state.gps_position_error and state.gps_trust
+  uint8_t gps_usable : 1;     // good enough to fly home by: a fresh lock that is not frozen, no position jump settling, and a coarse state.gps_position_error, whatever state.gps_trust
   uint8_t rth_awaits_gps : 1; // clear of the ground with a home, only a missing gps_usable keeps RTH from starting; owned by multirotor navigation
   uint8_t gps_home_ready : 1; // gps_valid with the smaller position error and the satellites home latches from
   uint8_t gps_glitch : 1;     // GPS position disagrees with the estimate beyond its gate and is not fused
@@ -315,8 +315,8 @@ typedef struct {
   float gps_position_error;
 
   // Home, latched by shared navigation; valid with flags.home_valid. Bearing
-  // and distance update only while GPS and home are valid, and otherwise
-  // hold their last values.
+  // and distance update while flags.gps_usable and flags.home_valid are set,
+  // and otherwise hold their last values.
   gps_coord_t home;
   float home_altitude; // GPS altitude at the home capture, meters MSL.
   float home_bearing;  // degrees true from the vehicle, 0..360
@@ -340,6 +340,11 @@ typedef struct {
   float nav_target_altitude;
   uint8_t mission_index;     // active waypoint while flying the mission, zero otherwise
   float nav_yaw_rate;        // radians/s commanded by multirotor navigation, independent of pilot rates; zero otherwise
+  // Degrees, -180..180, the ground track multirotor navigation steers lies
+  // right of the course it steers the nose to, so the GPS course should read
+  // this much right of the nose. Updated every NAVIGATE pass; zero while the
+  // nose follows the track.
+  float nav_course_offset;
   float hover_throttle; // learned level-hover throttle; zero until learned in flight.
   ground_effect_t ground_effect; // owned by multirotor navigation; from arming until clear of the launch ground or 5 s of raised throttle, and while landing
 

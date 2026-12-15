@@ -49,11 +49,13 @@ void sim_nav_pvt(sim_nav_pvt_t &packet, const sim_solution_t &solution, uint32_t
   }
 }
 
-void sim_nav_pvt(sim_nav_pvt_t &packet, const sim_fix_t &fix, uint32_t time_ms, unsigned sample, double velocity_noise, double accuracy) {
+void sim_nav_pvt(sim_nav_pvt_t &packet, const sim_fix_t &fix, uint32_t time_ms, unsigned sample, double velocity_noise, double accuracy, double speed_accuracy) {
   // Uniform noise of this amplitude has a standard deviation of amplitude / sqrt(3).
   const double noise = 0.06 * sin(sample * 1.7);
   const double vn = fix.vn + noise + velocity_noise * sim_noise(sample, 0);
   const double ve = fix.ve - noise + velocity_noise * sim_noise(sample, 1);
+  // The receiver's course uncertainty follows its speed uncertainty.
+  const double heading_accuracy = fmin(180, fmax(2, atan2(speed_accuracy, hypot(vn, ve)) * 180 / M_PI));
   const sim_solution_t solution = {
       .lat = int32_t(lround((fix.origin_lat + fix.north / 111194.93) * 1e7)),
       .lon = int32_t(lround((fix.origin_lon + fix.east / (111194.93 * cos(fix.origin_lat * M_PI / 180))) * 1e7)),
@@ -63,8 +65,8 @@ void sim_nav_pvt(sim_nav_pvt_t &packet, const sim_fix_t &fix, uint32_t time_ms, 
       .vn = int32_t(lround(vn * 1000)),
       .ve = int32_t(lround(ve * 1000)),
       .vd = int32_t(lround(fix.vd * 1000)),
-      .s_acc = 100,
-      .heading_acc = 200000,
+      .s_acc = int32_t(lround(speed_accuracy * 1000)),
+      .heading_acc = int32_t(lround(heading_accuracy * 100000)),
       .satellites = 12,
       .lock = true,
   };

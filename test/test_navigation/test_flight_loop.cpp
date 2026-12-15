@@ -71,16 +71,18 @@ static constexpr multirotor_airframe_t QUAD = {
 static constexpr unsigned HISTORY_SIZE = 512;
 
 // The gyro driver is absent natively: feed its outputs, the measured delta and
-// the specific force, NOT a gravity estimate.
-static void imu_sample(const multirotor_t &truth) {
+// the specific force, NOT a gravity estimate. The yaw gyro reads high by
+// yaw_bias (rad/s), drifting the integrated heading.
+static void imu_sample(const multirotor_t &truth, double yaw_bias = 0) {
   truth.imu_sample(state.gyro, state.accel_raw);
+  state.gyro.yaw += float(yaw_bias);
   state.gyro_raw = state.gyro;
   state.gyro_delta_angle = state.gyro * float(SIM_DT);
 }
 
-static void gps_sample(const sim_fix_t &fix, unsigned sample, double velocity_noise, double accuracy) {
+static void gps_sample(const sim_fix_t &fix, unsigned sample, double velocity_noise, double accuracy, double speed_accuracy) {
   sim_nav_pvt_t packet;
-  sim_nav_pvt(packet, fix, time_millis(), sample, velocity_noise, accuracy);
+  sim_nav_pvt(packet, fix, time_millis(), sample, velocity_noise, accuracy, speed_accuracy);
   TEST_ASSERT_EQUAL_UINT32(sizeof(packet), ring_buffer_write_multi(serial_gps.rx_buffer, packet, sizeof(packet)));
 }
 
@@ -112,6 +114,8 @@ struct flight_t {
   sim_fix_t frozen_fix = {};
   unsigned frozen_count = 0;
   double gps_accuracy = 0.5;        // meters, reported horizontal accuracy
+  double gps_speed_accuracy = 0.1;  // m/s, reported speed accuracy
+  double gyro_yaw_bias = 0;         // rad/s the yaw gyro reads high
   double baro_drift = 0;            // meters the barometer reads high, from temperature or weather
   double return_height = 0, takeover_height = 0;
   double baro_error = 0;
@@ -175,7 +179,7 @@ struct flight_t {
     ring_buffer_clear(serial_gps.rx_buffer);
     ring_buffer_clear(serial_gps.tx_buffer);
     truth.set_attitude(0, 0, 35 * M_PI / 180);
-    imu_sample(truth);
+    imu_sample(truth, gyro_yaw_bias);
     imu_init();
   }
 
@@ -203,7 +207,7 @@ struct flight_t {
         frozen_fix = fix;
         frozen_count = gps_count;
       }
-      if (gps_available) gps_sample(frozen_fix, frozen_count, scenario.velocity_noise, gps_accuracy);
+      if (gps_available) gps_sample(frozen_fix, frozen_count, scenario.velocity_noise, gps_accuracy, gps_speed_accuracy);
       next_gps += scenario.gps_jitter ? (gps_count % 2 ? 80 : 120) : 100;
       gps_count++;
     }
@@ -246,7 +250,7 @@ struct flight_t {
     // SIMULATOR rx_process omits link timeout; use the normal LQI timeout.
     rx_lqi_update(100);
     rx_update();
-    imu_sample(truth);
+    imu_sample(truth, gyro_yaw_bias);
     sixaxis_read();
     imu_calc();
     rx_process();
@@ -1009,6 +1013,116 @@ void test_navigation_motor_loop_long_arc() {
   flight.check(radial_error < 2, "follows the arc");
   // Slower than the travel speed the wider arc is flown at.
   flight.check(fastest < 4.7, "speed limited for the arc's radius");
+}
+
+struct leg_sway_t {
+  double cross_rms, cross_worst, roll_spread, yaw_rate_spread, heading_worst;
+};
+
+// A long mission leg at the logged cruise settings, 211 degrees through a
+// crosswind. Cross-track is measured on truth; roll is the navigation command.
+// poor_gps reports the logged accuracy, 5 m and 1.5 m/s, with velocity errors
+// that wander over seconds around velocity_bias, and position errors of wander.
+// gyro_drift is degrees/s the yaw gyro reads high from the start of the leg.
+static leg_sway_t flight_long_leg(scenario_t scenario, double gust, double wander, double velocity_bias = 0, unsigned poor_gps = 0, double gyro_drift = 0) {
+  flight_t flight(scenario);
+  flight.envelope = 700;
+  flight.depart();
+  profile.navigation.travel_speed = 8.33f;
+  profile.rate.level_max_angle = 65;
+  const double course = 211 * M_PI / 180;
+  const double along[2] = {cos(course), sin(course)};
+  const double across[2] = {-along[1], along[0]};
+  const double start[2] = {flight.truth.position[0], flight.truth.position[1]};
+  const double end[2] = {start[0] + 420 * along[0], start[1] + 420 * along[1]};
+  mission = {.count = 1, .end_action = MISSION_END_HOLD};
+  mission.waypoints[0] = flight_waypoint(end[0], end[1], 10, MISSION_WAYPOINT_STOP);
+  flight.gyro_yaw_bias = gyro_drift * M_PI / 180;
+  flight.mission_switch = true;
+  flight.run(100);
+
+  double cross_sum = 0, cross_square = 0, cross_worst = 0, roll_sum = 0, roll_square = 0, yaw_sum = 0, yaw_square = 0, heading_square = 0, heading_worst = 0;
+  unsigned samples = 0, cruising = 0;
+  for (unsigned i = 0; i < 90000 && state.nav_state != NAV_STATE_HOLD; i++) {
+    const double t = flight.tick * DT;
+    const double cross_wind = scenario.wind_east + gust * (sin(0.7 * t) + 0.6 * sin(1.9 * t + 1));
+    const double head_wind = scenario.wind_north + 0.6 * gust * sin(0.5 * t + 2);
+    flight.truth.wind[0] = cross_wind * across[0] - head_wind * along[0];
+    flight.truth.wind[1] = cross_wind * across[1] - head_wind * along[1];
+    // The receiver's position wanders slowly, as the logged accuracy did.
+    const double drift = wander * (sin(0.31 * t) + 0.7 * sin(0.53 * t + 1.3));
+    flight.gps_offset[0] = drift * across[0];
+    flight.gps_offset[1] = drift * across[1];
+    const double velocity_error = (poor_gps & 2) ? 0.8 * (sin(0.9 * t + 0.4) + 0.7 * sin(2.3 * t)) : 0;
+    const double speed_error = (poor_gps & 2) ? 0.6 * sin(1.3 * t + 2.1) : 0;
+    flight.gps_velocity_bias[0] = (velocity_bias + velocity_error) * across[0] + speed_error * along[0];
+    flight.gps_velocity_bias[1] = (velocity_bias + velocity_error) * across[1] + speed_error * along[1];
+    if (poor_gps & 1) {
+      flight.gps_accuracy = 5;
+      flight.gps_speed_accuracy = 1.5;
+    }
+    flight.step();
+    flight.check(state.nav_target == NAV_TARGET_MISSION && flags.arm_state, "mission remains armed and active");
+    if (state.nav_state == NAV_STATE_NAVIGATE && !cruising) cruising = i + 8000;
+    const double north = flight.truth.position[0], east = flight.truth.position[1];
+    if (state.nav_state != NAV_STATE_NAVIGATE || !cruising || i < cruising || hypot(north - end[0], east - end[1]) < 60 || flight.tick % 20)
+      continue;
+    const double cross = (north - start[0]) * across[0] + (east - start[1]) * across[1];
+    const double roll = double(state.rx_override.roll) * profile.rate.level_max_angle;
+    cross_sum += cross;
+    cross_square += cross * cross;
+    cross_worst = fmax(cross_worst, fabs(cross));
+    roll_sum += roll;
+    roll_square += roll * roll;
+    yaw_sum += double(state.nav_yaw_rate);
+    yaw_square += double(state.nav_yaw_rate) * double(state.nav_yaw_rate);
+    const double heading_error = remainder(double(state.heading) - atan2(flight.truth.rotation[1][0], flight.truth.rotation[0][0]) * 180 / M_PI, 360);
+    heading_square += heading_error * heading_error;
+    heading_worst = fmax(heading_worst, fabs(heading_error));
+    samples++;
+  }
+  flight.check(samples > 500, "cruise segment flown");
+  const auto spread = [samples](double sum, double square) {
+    const double mean = sum / samples;
+    return sqrt(fmax(square / samples - mean * mean, 0));
+  };
+  const leg_sway_t result = {sqrt(cross_square / samples), cross_worst, spread(roll_sum, roll_square), spread(yaw_sum, yaw_square) * RADTODEG, heading_worst};
+  printf("%s: cross-track rms=%.2fm mean=%.2fm worst=%.2fm roll=+-%.2fdeg yaw rate=+-%.2fdeg/s heading error rms=%.2f worst=%.2f confidence=%.2f\n", scenario.name,
+      result.cross_rms, cross_sum / samples, result.cross_worst, result.roll_spread, result.yaw_rate_spread, sqrt(heading_square / samples), heading_worst, double(state.heading_confidence));
+  return result;
+}
+
+void test_navigation_motor_loop_long_leg_sway() {
+  // Logged: a 420 m leg at 8.3 m/s with 1.4-2 m/s receiver speed accuracy
+  // banked +-10 degrees and swung the nose +-20 degrees while following carrot
+  // corrections. The nose holds the line; the vehicle eases back onto it.
+  const leg_sway_t gusts = flight_long_leg({"long leg gusts", 150, true, 0, 2.5, 0.5f, false, 0.35}, 1.5, 0);
+  TEST_ASSERT_TRUE_MESSAGE(gusts.cross_worst < 2, "gusts: follows the line");
+  TEST_ASSERT_TRUE_MESSAGE(gusts.roll_spread < 2.8, "gusts: banks steadily");
+  TEST_ASSERT_TRUE_MESSAGE(gusts.yaw_rate_spread < 1, "gusts: the nose holds the line");
+  TEST_ASSERT_TRUE_MESSAGE(gusts.heading_worst < 5, "gusts: heading stays referenced");
+
+  const leg_sway_t wander = flight_long_leg({"long leg gusts wander", 150, true, 0, 2.5, 0.5f, false, 0.35}, 1.5, 3);
+  TEST_ASSERT_TRUE_MESSAGE(wander.cross_worst < 6, "wander: follows the line");
+  TEST_ASSERT_TRUE_MESSAGE(wander.roll_spread < 3.3, "wander: does not bank after the wander");
+  TEST_ASSERT_TRUE_MESSAGE(wander.yaw_rate_spread < 1, "wander: the nose holds the line");
+
+  const leg_sway_t poor = flight_long_leg({"long leg poor gps", 150, true, 0, 2.5, 0.5f, false, 0.35}, 1.5, 0, 0, 3);
+  TEST_ASSERT_TRUE_MESSAGE(poor.cross_worst < 4, "poor gps: follows the line");
+  TEST_ASSERT_TRUE_MESSAGE(poor.roll_spread < 5, "poor gps: banks less than the velocity errors ask");
+  TEST_ASSERT_TRUE_MESSAGE(poor.yaw_rate_spread < 2, "poor gps: the nose holds the line");
+  TEST_ASSERT_TRUE_MESSAGE(poor.heading_worst < 8, "poor gps: heading stays referenced");
+
+  const leg_sway_t biased = flight_long_leg({"long leg poor gps bias wander", 150, true, 0, 2.5, 0.5f, false, 0.35}, 1.5, 5, 1.0, 3);
+  TEST_ASSERT_TRUE_MESSAGE(biased.cross_worst < 12, "biased: stays near the line");
+  TEST_ASSERT_TRUE_MESSAGE(biased.roll_spread < 6, "biased: banks less than the velocity errors ask");
+  TEST_ASSERT_TRUE_MESSAGE(biased.yaw_rate_spread < 2.2, "biased: the nose holds the line");
+  TEST_ASSERT_TRUE_MESSAGE(biased.heading_worst < 13, "biased: the course offset keeps heading referenced");
+
+  // Cruise along a course cannot reveal a steady yaw drift: the velocity loop
+  // keeps the track whichever way the nose points. The line still holds.
+  const leg_sway_t drift = flight_long_leg({"long leg gyro drift", 150, true, 0, 2.5, 0.5f, false, 0.35}, 1.5, 0, 0, 0, 0.5);
+  TEST_ASSERT_TRUE_MESSAGE(drift.cross_worst < 2, "gyro drift: follows the line");
 }
 
 // Ground start through a mission TAKEOFF to the first waypoint at cruise

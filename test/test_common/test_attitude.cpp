@@ -573,6 +573,32 @@ void test_attitude_rth_weak_aligned_course_retains_confidence() {
   TEST_ASSERT_TRUE(state.heading_confidence < confidence - 0.1f);
 }
 
+void test_attitude_nav_course_offset() {
+  attitude_test_setup();
+  flags.controls_override = 1;
+  state.nav_state = NAV_STATE_NAVIGATE;
+  state.nav_target_bearing = 0;
+  state.gps_health.lock = true;
+  state.gps_heading_accuracy = 2;
+
+  // Ground track 10 degrees right of the nose with matching offset holds yaw at 0.
+  state.nav_course_offset = 10;
+  run_rth_forward_flight(30, 8, 10, 10000);
+  TEST_ASSERT_TRUE(state.heading < 1.0f || state.heading > 359.0f);
+  TEST_ASSERT_TRUE(state.heading_confidence > 0.8f);
+  TEST_ASSERT_EQUAL_UINT8(0, state.heading_correction_flags);
+
+  // Course 25 degrees with a 10-degree offset pulls heading toward 15, not 25.
+  run_rth_forward_flight(30, 8, 25, 10000);
+  TEST_ASSERT_FLOAT_WITHIN(1.0f, 15.0f, state.heading);
+
+  // Offset beyond NAV_COURSE_OFFSET_MAX blocks course correction.
+  state.nav_course_offset = 20;
+  run_rth_forward_flight(30, 8, 45, 500);
+  TEST_ASSERT_TRUE(state.heading_correction_flags & HEADING_NOT_FORWARD);
+  TEST_ASSERT_FLOAT_WITHIN(1.0f, 15.0f, state.heading);
+}
+
 void test_attitude_yaw_between_gps_samples_suppresses_correction() {
   attitude_test_setup();
   state.gps_health.lock = true;

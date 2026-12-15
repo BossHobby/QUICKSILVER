@@ -65,6 +65,9 @@ static constexpr float GYRO_BIAS_MAX_TURN = 8.0f * DEGTORAD;  // rad/s about gra
 #define GPS_FULL_HEADING_ACCURACY 5.0f // degrees, full course weight
 #define GPS_MAX_HEADING_ACCURACY 15.0f // degrees, reject course at or above this uncertainty
 #define GPS_HEADING_STALE_MS 500U
+// Navigation steering this far off the nose is turning the ground track
+// faster than the course settles onto it.
+static constexpr float NAV_COURSE_OFFSET_MAX = 15.0f; // degrees
 #define CONFIDENCE_TIME_CONSTANT 2.0f // seconds of consistent forward motion
 // Like Betaflight, GPS course or an observed heading counts toward confidence
 // within this much error.
@@ -166,8 +169,10 @@ static float gps_heading_gain() {
   if (state.nav_state >= NAV_STATE_CLIMB && state.nav_state != NAV_STATE_ACQUIRE_HEADING) {
     if (state.nav_state != NAV_STATE_NAVIGATE)
       state.heading_correction_flags |= HEADING_NAV_PHASE;
-    // Course is only a nose reference while commanding forward motion.
-    if (state.rx_override.pitch <= 0.02f || fabsf(state.rx_override.roll) >= state.rx_override.pitch || state.attitude.pitch <= 0)
+    // Course is only a nose reference while commanding forward motion, along
+    // the nose or a known offset from it.
+    if (state.rx_override.pitch <= 0.02f || fabsf(state.rx_override.roll) >= state.rx_override.pitch || state.attitude.pitch <= 0 ||
+        fabsf(state.nav_course_offset) > NAV_COURSE_OFFSET_MAX)
       state.heading_correction_flags |= HEADING_NOT_FORWARD;
     if (state.heading_correction_flags) return 0.0f;
 
@@ -251,6 +256,9 @@ __attribute__((noinline)) static void gps_heading_update(float dt) {
   // the air-relative nose direction rather than the crabbed ground track so
   // heading aligns with the airframe and nav_observe_heading().
   float target_heading = state.gps_heading * DEGTORAD;
+  // Navigation may steer the ground track off the nose by a known angle.
+  if (state.nav_state == NAV_STATE_NAVIGATE)
+    target_heading -= state.nav_course_offset * DEGTORAD;
 #ifdef VEHICLE_WING
   if (flags.wind_valid) {
     const float air_north = state.gps_velocity.north - state.wind_speed.north;
