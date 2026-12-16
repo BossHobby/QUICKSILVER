@@ -20,7 +20,16 @@ vtx_status_t vtx_actual;
 static constexpr uint32_t VTX_POLL_DELAY_MS = 100;
 static constexpr uint32_t VTX_APPLY_DELAY_MS = 50;
 
-static uint8_t apply_tries = 0;
+// Commands sent toward one setting since it was last reached or its target
+// changed. After VTX_APPLY_TRIES the setting is left until either happens.
+typedef struct {
+  uint16_t target;
+  uint8_t tries;
+} vtx_apply_t;
+
+static vtx_apply_t pit_apply;
+static vtx_apply_t frequency_apply;
+static vtx_apply_t power_apply;
 static uint32_t vtx_delay_start = 0;
 static uint32_t vtx_delay_ms = VTX_POLL_DELAY_MS;
 static vtx_protocol_t initialized_protocol = VTX_PROTOCOL_INVALID;
@@ -110,66 +119,52 @@ static void vtx_init_protocol(vtx_protocol_t protocol) {
   vtx_device->init();
 }
 
-static bool vtx_update_frequency() {
-  // A VTX on a frequency outside the table reports no band and channel.
-  const bool actual_listed = vtx_actual.band < VTX_BAND_MAX && vtx_actual.channel < VTX_CHANNEL_MAX;
-  if (actual_listed && frequency_table[vtx_actual.band][vtx_actual.channel] == frequency_table[profile.vtx.band][profile.vtx.channel]) {
-    apply_tries = 0;
-    return true;
+// Whether to send another command toward target: not while the setting is
+// reached, nor after its retries are spent until the target changes.
+static bool vtx_apply_due(vtx_apply_t *apply, bool reached, uint16_t target) {
+  if (reached || apply->target != target) {
+    apply->target = target;
+    apply->tries = 0;
   }
+  return !reached && apply->tries < VTX_APPLY_TRIES;
+}
 
-  if (apply_tries >= VTX_APPLY_TRIES) {
-    apply_tries = 0;
-    return true;
-  }
-
-  if (vtx_device->set_frequency(profile.vtx.band, profile.vtx.channel)) {
+static void vtx_apply_sent(vtx_apply_t *apply, bool sent) {
+  if (sent) {
     vtx_delay_ms = VTX_APPLY_DELAY_MS;
-    apply_tries++;
+    apply->tries++;
   } else {
     vtx_delay_ms = 10;
   }
+}
+
+// Each returns true once its setting needs no command, letting the caller
+// move on to the next one.
+static bool vtx_update_frequency() {
+  const uint16_t frequency = frequency_table[profile.vtx.band][profile.vtx.channel];
+  // A VTX on a frequency outside the table reports no band and channel.
+  const bool actual_listed = vtx_actual.band < VTX_BAND_MAX && vtx_actual.channel < VTX_CHANNEL_MAX;
+  const bool reached = actual_listed && frequency_table[vtx_actual.band][vtx_actual.channel] == frequency;
+  if (!vtx_apply_due(&frequency_apply, reached, frequency))
+    return true;
+  vtx_apply_sent(&frequency_apply, vtx_device->set_frequency(profile.vtx.band, profile.vtx.channel));
   return false;
 }
 
 static bool vtx_update_powerlevel() {
-  if (vtx_actual.power_level == profile.vtx.power_level) {
-    apply_tries = 0;
+  const bool reached = vtx_actual.power_level == profile.vtx.power_level;
+  if (!vtx_apply_due(&power_apply, reached, profile.vtx.power_level))
     return true;
-  }
-
-  if (apply_tries >= VTX_APPLY_TRIES) {
-    apply_tries = 0;
-    return true;
-  }
-
-  if (vtx_device->set_power_level(profile.vtx.power_level)) {
-    vtx_delay_ms = VTX_APPLY_DELAY_MS;
-    apply_tries++;
-  } else {
-    vtx_delay_ms = 10;
-  }
+  vtx_apply_sent(&power_apply, vtx_device->set_power_level(profile.vtx.power_level));
   return false;
 }
 
 static bool vtx_update_pitmode(vtx_pit_mode_t pit_mode) {
   // SmartAudio before v2.1 reports no pit mode; there is nothing to apply.
-  if (vtx_actual.pit_mode == pit_mode || vtx_actual.pit_mode == VTX_PIT_MODE_NO_SUPPORT) {
-    apply_tries = 0;
+  const bool reached = vtx_actual.pit_mode == pit_mode || vtx_actual.pit_mode == VTX_PIT_MODE_NO_SUPPORT;
+  if (!vtx_apply_due(&pit_apply, reached, pit_mode))
     return true;
-  }
-
-  if (apply_tries >= VTX_APPLY_TRIES) {
-    apply_tries = 0;
-    return true;
-  }
-
-  if (vtx_device->set_pit_mode(pit_mode)) {
-    vtx_delay_ms = VTX_APPLY_DELAY_MS;
-    apply_tries++;
-  } else {
-    vtx_delay_ms = 10;
-  }
+  vtx_apply_sent(&pit_apply, vtx_device->set_pit_mode(pit_mode));
   return false;
 }
 
@@ -203,8 +198,10 @@ TickType_t vtx_update() {
   }
 
   // Configuration cannot change while armed. In the air only the pit mode
-  // switch acts, on a VTX detected on the ground; it reads the profile without
-  // taking ownership. Keep a deadline so service resumes after disarming.
+  // switch acts, on a VTX detected on the ground, and the configured power is
+  // restored since a VTX may leave pit mode at its lowest power. This reads the
+  // profile without taking ownership. Keep a deadline so service resumes after
+  // disarming.
   const bool airborne = flags.arm_state || flags.in_air;
   if (airborne && (initialized_protocol != protocol || vtx_actual.protocol != protocol))
     return pdMS_TO_TICKS(100);
@@ -216,7 +213,9 @@ TickType_t vtx_update() {
     vtx_actual.protocol = VTX_PROTOCOL_INVALID;
     vtx_init_protocol(protocol);
     initialized_protocol = protocol;
-    apply_tries = 0;
+    pit_apply = {};
+    frequency_apply = {};
+    power_apply = {};
     vtx_delay_ms = VTX_APPLY_DELAY_MS;
     return vtx_deadline();
   }
@@ -231,7 +230,7 @@ TickType_t vtx_update() {
   }
 
   if (airborne) {
-    if (!vtx_update_pitmode(vtx_pit_mode_target()))
+    if (!vtx_update_pitmode(vtx_pit_mode_target()) || !vtx_update_powerlevel())
       return vtx_deadline();
     vtx_delay_ms = VTX_POLL_DELAY_MS;
     return vtx_deadline();

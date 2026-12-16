@@ -130,6 +130,14 @@ static bool tramp_send_payload(uint8_t cmd, const uint16_t payload) {
   vtx_frame[3] = (payload >> 8) & 0xff;
   vtx_frame[14] = crc8_data(vtx_frame + 1);
 
+  // A reply must answer this query: drop anything left from earlier commands
+  // or late replies, which would otherwise be read back in its place.
+  if (tramp_is_query(cmd)) {
+    uint8_t stale = 0;
+    while (serial_vtx_read_byte(&stale))
+      ;
+  }
+
   if (!serial_vtx_send_data(vtx_frame, 16)) {
     return false;
   }
@@ -180,11 +188,14 @@ static vtx_detect_status_t tramp_update(vtx_status_t *actual) {
       break;
     }
     case PARSER_READ_CRC: {
-      parser_state = PARSER_IDLE;
-
+      // Keep looking for the reply past corrupt frames and anything that is
+      // not a query reply, until the read times out.
       const uint8_t crc = crc8_data(vtx_payload + 1);
-      if (vtx_payload[14] == crc && vtx_payload[15] == 0) {
+      if (vtx_payload[14] == crc && vtx_payload[15] == 0 && tramp_is_query(vtx_payload[1])) {
+        parser_state = PARSER_IDLE;
         tramp_parse_packet(actual, vtx_payload + 1);
+      } else {
+        parser_state = PARSER_READ_MAGIC;
       }
       break;
     }
