@@ -173,11 +173,15 @@ static bool vtx_update_pitmode(vtx_pit_mode_t pit_mode) {
   return false;
 }
 
-TickType_t vtx_update() {
-  // Keep a deadline so IO resumes service after disarming without serial input.
-  if (flags.arm_state || flags.in_air)
-    return pdMS_TO_TICKS(100);
+static vtx_pit_mode_t vtx_pit_mode_target() {
+  const vtx_pit_mode_t pit_mode = profile.vtx.pit_mode;
+  const auto pit_channel = profile.receiver.aux[AUX_VTX_PIT_MODE].channel;
+  if ((pit_channel <= RX_CHANNEL_16 || pit_channel == RX_CHANNEL_ON) && pit_mode != VTX_PIT_MODE_NO_SUPPORT)
+    return rx_aux_on(AUX_VTX_PIT_MODE) ? VTX_PIT_MODE_ON : VTX_PIT_MODE_OFF;
+  return pit_mode;
+}
 
+TickType_t vtx_update() {
   if (profile.serial.smart_audio == SERIAL_PORT_INVALID &&
       serial_displayport.config.port == SERIAL_PORT_INVALID)
     return portMAX_DELAY;
@@ -197,6 +201,13 @@ TickType_t vtx_update() {
   if (protocol == VTX_PROTOCOL_INVALID) {
     return portMAX_DELAY;
   }
+
+  // Configuration cannot change while armed. In the air only the pit mode
+  // switch acts, on a VTX detected on the ground; it reads the profile without
+  // taking ownership. Keep a deadline so service resumes after disarming.
+  const bool airborne = flags.arm_state || flags.in_air;
+  if (airborne && (initialized_protocol != protocol || vtx_actual.protocol != protocol))
+    return pdMS_TO_TICKS(100);
 
   if (initialized_protocol != protocol) {
     mutex_guard_t configuration(profile_mutex);
@@ -219,18 +230,21 @@ TickType_t vtx_update() {
     return vtx_deadline();
   }
 
+  if (airborne) {
+    if (!vtx_update_pitmode(vtx_pit_mode_target()))
+      return vtx_deadline();
+    vtx_delay_ms = VTX_POLL_DELAY_MS;
+    return vtx_deadline();
+  }
+
   // Receive/dispatch above may itself execute a configuration command. Take
-  // ownership only for applying settings, and recheck after any mutex wait.
+  // ownership only for applying settings, and recheck after any mutex wait;
+  // an arm during the wait leaves the next pass to the airborne branch.
   mutex_guard_t configuration(profile_mutex);
   if (flags.arm_state || flags.in_air)
-    return pdMS_TO_TICKS(100);
+    return vtx_deadline();
 
-  vtx_pit_mode_t pit_mode = profile.vtx.pit_mode;
-  const auto pit_channel = profile.receiver.aux[AUX_VTX_PIT_MODE].channel;
-  if ((pit_channel <= RX_CHANNEL_16 || pit_channel == RX_CHANNEL_ON) && pit_mode != VTX_PIT_MODE_NO_SUPPORT)
-    pit_mode = rx_aux_on(AUX_VTX_PIT_MODE) ? VTX_PIT_MODE_ON : VTX_PIT_MODE_OFF;
-
-  if (!vtx_update_pitmode(pit_mode) || !vtx_update_frequency() || !vtx_update_powerlevel())
+  if (!vtx_update_pitmode(vtx_pit_mode_target()) || !vtx_update_frequency() || !vtx_update_powerlevel())
     return vtx_deadline();
 
   vtx_delay_ms = VTX_POLL_DELAY_MS;
