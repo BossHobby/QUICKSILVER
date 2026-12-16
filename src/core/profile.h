@@ -52,6 +52,7 @@
 //        osd: store 48 elements (was 32); add the gps coordinates element, the horizon's
 //            pitch steps options and the volts battery gauge options.
 //        rate: add a fourth rate slot on wings, the Manual mode expo.
+//        vtx: band L is LowRace; add Crossfire's M, H, Y, T and XB bands.
 // 0.2.7 (20e42bd6): profile: bump version for watts osd element.
 // 0.2.6 (0101bd67): profile: bump version for throttle curve.
 // 0.2.5 (c9dec9f1): add osd profiles.
@@ -70,6 +71,11 @@ typedef enum {
   VTX_BAND_F,
   VTX_BAND_R,
   VTX_BAND_L,
+  VTX_BAND_M,
+  VTX_BAND_H,
+  VTX_BAND_Y,
+  VTX_BAND_T,
+  VTX_BAND_XB,
 
   VTX_BAND_MAX
 } __attribute__((__packed__)) vtx_band_t;

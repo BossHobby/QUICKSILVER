@@ -67,6 +67,7 @@ extern vtx_status_t vtx_actual;
 extern const uint16_t frequency_table[VTX_BAND_MAX][VTX_CHANNEL_MAX];
 
 static uint8_t smart_audio_mode = 0;
+static uint16_t smart_audio_user_frequency = 0;
 static bool smart_audio_needs_update = false;
 static smart_audio_parser_state_t parser_state = PARSER_IDLE;
 static const char default_power_level_labels[4][VTX_POWER_LABEL_LEN] = {
@@ -223,6 +224,7 @@ static void smart_audio_parse_packet(vtx_status_t *actual, uint8_t cmd, uint8_t 
     const uint16_t frequency = (uint16_t)(((uint16_t)payload[3] << 8) | payload[4]);
 
     smart_audio_mode = mode;
+    smart_audio_user_frequency = frequency;
 
     const int8_t channel_index = (mode & SA_MODE_FREQUENCY)
                                      ? vtx_find_frequency_index(frequency)
@@ -409,23 +411,27 @@ static vtx_detect_status_t smart_audio_update(vtx_status_t *actual) {
 }
 
 static bool smart_audio_set_frequency(vtx_band_t band, vtx_channel_t channel) {
-#ifdef SA_USE_SET_FREQUENCY
-  if (smart_audio_mode & SA_MODE_FREQUENCY) {
-    const uint16_t frequency = frequency_table[band][channel];
-    const uint8_t payload[2] = {
-        (frequency >> 8) & 0xFF,
-        frequency & 0xFF,
-    };
-    if (smart_audio_send_payload(SA_CMD_SET_FREQUENCY, payload, 2)) {
+  // SmartAudio channels cover bands A to R; later bands are set by frequency.
+  if (band < VTX_BAND_L) {
+    const uint8_t index = static_cast<uint8_t>(band) * static_cast<uint8_t>(VTX_CHANNEL_MAX) + static_cast<uint8_t>(channel);
+    if (smart_audio_send_payload(SA_CMD_SET_CHANNEL, &index, 1)) {
       smart_audio_needs_update = true;
       return true;
     }
     return false;
   }
-#endif
 
-  const uint8_t index = static_cast<uint8_t>(band) * static_cast<uint8_t>(VTX_CHANNEL_MAX) + static_cast<uint8_t>(channel);
-  if (smart_audio_send_payload(SA_CMD_SET_CHANNEL, &index, 1)) {
+  uint16_t frequency = frequency_table[band][channel];
+  // Leaving channel mode, a VTX ignores the user frequency it already holds.
+  // Step off it; the next apply retry, in frequency mode, sends the target.
+  if (!(smart_audio_mode & SA_MODE_FREQUENCY) && frequency == smart_audio_user_frequency) {
+    frequency++;
+  }
+  const uint8_t payload[2] = {
+      static_cast<uint8_t>(frequency >> 8),
+      static_cast<uint8_t>(frequency & 0xFF),
+  };
+  if (smart_audio_send_payload(SA_CMD_SET_FREQUENCY, payload, 2)) {
     smart_audio_needs_update = true;
     return true;
   }

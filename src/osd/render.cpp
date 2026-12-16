@@ -162,6 +162,9 @@ extern profile_t profile;
 extern vtx_status_t vtx_actual;
 
 #ifdef USE_VTX
+// The VTX element shows the first letter.
+static const char *vtx_band_labels[VTX_BAND_MAX] = {"A", "B", "E", "F", "R", "L", "M", "H", "Y", "T", "XB"};
+
 static profile_vtx_t osd_vtx_profile;
 static uint8_t osd_vtx_profile_staged = 0;
 
@@ -674,29 +677,7 @@ static void print_osd_vtx(osd_element_t *el) {
 #ifdef USE_VTX
   osd_start_el(el);
 
-  switch (profile.vtx.band) {
-  case VTX_BAND_A:
-    osd_write_char('A');
-    break;
-  case VTX_BAND_B:
-    osd_write_char('B');
-    break;
-  case VTX_BAND_E:
-    osd_write_char('E');
-    break;
-  case VTX_BAND_F:
-    osd_write_char('F');
-    break;
-  case VTX_BAND_R:
-    osd_write_char('R');
-    break;
-  case VTX_BAND_L:
-    osd_write_char('L');
-    break;
-  default:
-    osd_write_char('M');
-    break;
-  }
+  osd_write_char(vtx_band_labels[profile.vtx.band][0]);
 
   osd_write_char(':');
   osd_write_char(profile.vtx.channel + 49);
@@ -1941,8 +1922,7 @@ TickType_t osd_display() {
       osd_menu_start();
       osd_menu_header("VTX CONTROLS");
 
-      const char *band_labels[] = {"A", "B", "E", "F", "R", "L"};
-      osd_menu_select_enum_adjust(4, 4, "BAND", 20, (uint8_t *)&vtx_profile->band, band_labels, VTX_BAND_A, VTX_BAND_MAX - 1);
+      osd_menu_select_enum_adjust(4, 4, "BAND", 20, (uint8_t *)&vtx_profile->band, vtx_band_labels, VTX_BAND_A, VTX_BAND_MAX - 1);
 
       const char *channel_labels[] = {"1", "2", "3", "4", "5", "6", "7", "8"};
       osd_menu_select_enum_adjust(4, 5, "CHANNEL", 20, (uint8_t *)&vtx_profile->channel, channel_labels, VTX_CHANNEL_1, VTX_CHANNEL_8);
