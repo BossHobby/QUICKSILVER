@@ -454,11 +454,6 @@ static bool smart_audio_set_power_level(vtx_power_level_t power) {
 }
 
 static bool smart_audio_set_pit_mode(vtx_pit_mode_t pit_mode) {
-  if (smart_audio_version < 3) {
-    vtx_actual.pit_mode = VTX_PIT_MODE_NO_SUPPORT;
-    return true;
-  }
-
   uint8_t mode = (1 << 3); // unlock
 
   if (pit_mode == VTX_PIT_MODE_OFF) {

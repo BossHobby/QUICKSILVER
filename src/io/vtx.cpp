@@ -153,7 +153,8 @@ static bool vtx_update_powerlevel() {
 }
 
 static bool vtx_update_pitmode(vtx_pit_mode_t pit_mode) {
-  if (vtx_actual.pit_mode == pit_mode) {
+  // SmartAudio before v2.1 reports no pit mode; there is nothing to apply.
+  if (vtx_actual.pit_mode == pit_mode || vtx_actual.pit_mode == VTX_PIT_MODE_NO_SUPPORT) {
     apply_tries = 0;
     return true;
   }

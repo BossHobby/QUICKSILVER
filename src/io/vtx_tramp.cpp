@@ -20,6 +20,7 @@ typedef enum {
 extern const uint16_t frequency_table[VTX_BAND_MAX][VTX_CHANNEL_MAX];
 
 static tramp_parser_state_t parser_state = PARSER_IDLE;
+static bool tramp_needs_update = false;
 static const uint16_t tramp_power_level_values[VTX_POWER_LEVEL_MAX] = {
     25,
     100,
@@ -201,20 +202,33 @@ static vtx_detect_status_t tramp_update(vtx_status_t *actual) {
     return VTX_DETECT_WAIT;
   }
 
+  // Read back what the last command changed; vtx_update() compares against it.
+  if (tramp_needs_update) {
+    if (tramp_send_payload('v', 0))
+      tramp_needs_update = false;
+    return VTX_DETECT_WAIT;
+  }
+
   return VTX_DETECT_SUCCESS;
 }
 
+static bool tramp_send_setting(uint8_t cmd, const uint16_t payload) {
+  if (!tramp_send_payload(cmd, payload))
+    return false;
+  tramp_needs_update = true;
+  return true;
+}
+
 static bool tramp_set_frequency(vtx_band_t band, vtx_channel_t channel) {
-  const uint16_t frequency = frequency_table[band][channel];
-  return tramp_send_payload('F', frequency);
+  return tramp_send_setting('F', frequency_table[band][channel]);
 }
 
 static bool tramp_set_power_level(vtx_power_level_t power) {
-  return tramp_send_payload('P', tramp_power_level_values[power]);
+  return tramp_send_setting('P', tramp_power_level_values[power]);
 }
 
 static bool tramp_set_pit_mode(vtx_pit_mode_t pit_mode) {
-  return tramp_send_payload('I', pit_mode == VTX_PIT_MODE_ON ? 0 : 1);
+  return tramp_send_setting('I', pit_mode == VTX_PIT_MODE_ON ? 0 : 1);
 }
 
 extern const vtx_device_t tramp_vtx_device = {
