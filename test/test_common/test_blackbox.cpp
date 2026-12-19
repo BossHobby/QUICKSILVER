@@ -11,6 +11,7 @@
 #include <semphr.h>
 #include <unity.h>
 #include <string.h>
+#include "control/output.h"
 #include "mock_helpers.h"
 #include "core/tasks.h"
 #include "driver/time.h"
@@ -115,7 +116,7 @@ struct blackbox_test_t {
       return true;
     };
     profile_set_defaults(&profile);
-    profile_output_update();
+    output_masks_update();
     state = {};
     flags = {};
     state.looptime_autodetect = 125;
@@ -141,7 +142,7 @@ struct blackbox_test_t {
     blackbox_device_header = saved_header;
     target_info = saved_info;
     profile = saved_profile;
-    profile_output_update();
+    output_masks_update();
     state = saved_state;
     flags = saved_flags;
   }

@@ -7,6 +7,7 @@
 
 #include "control/control.h"
 #include "control/navigation.h"
+#include "control/output.h"
 #include "control/pid.h"
 #include "control/wing/navigation.h"
 #include "core/profile.h"
@@ -48,7 +49,7 @@ static void tick(uint32_t milliseconds = 1) {
 static void prepare(uint32_t mode) {
   profile_set_defaults(&profile); // Use the same startup defaults as hardware.
   wing_test_linear_surfaces();
-  profile_output_update();
+  output_masks_update();
   profile.receiver.aux[AUX_PREARM].channel = RX_CHANNEL_ON;
   state.looptime_autodetect = 1000;
   state.rx_filter_hz = 50;
@@ -97,6 +98,7 @@ static void test_wing_manual_expo_softens_center_and_keeps_full_throw() {
 static void test_wing_default_elevons_mix_roll_80_and_pitch_60() {
   prepare(0);
   memcpy(profile.mixer, default_profile.mixer, sizeof(profile.mixer));
+  output_masks_update();
   state.rx_filtered.roll = 1.0f;
   tick();
   TEST_ASSERT_FLOAT_WITHIN(0.0001f, 0.8f, pwm_values[1]);

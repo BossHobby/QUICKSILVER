@@ -1,5 +1,6 @@
 #include "driver/timer.h"
 
+#include "control/output.h"
 #include "core/profile.h"
 #include "driver/gpio.h"
 
@@ -21,13 +22,11 @@ void timer_alloc_init() {
   const gpio_port_t *dshot_ports[DMA_DEVICE_DSHOT_CH3 - DMA_DEVICE_DSHOT_CH1 + 1] = {};
   uint32_t dshot_port_count = 0;
   for (uint32_t i = 0; i < DSHOT_OUTPUT_MAX; i++) {
-    const gpio_pins_t pin = target.outputs[i].pin;
-    if (pin == PIN_NONE || (target.outputs[i].caps & OUTPUT_CAP_DSHOT) == 0 ||
-        !profile_output_slot_uses_protocol(i, OUTPUT_PROTOCOL_DSHOT)) {
+    if (!(output_masks.protocol_slots[OUTPUT_PROTOCOL_DSHOT] & (1U << i))) {
       continue;
     }
 
-    const gpio_port_t *port = gpio_pin_defs[pin].port;
+    const gpio_port_t *port = gpio_pin_defs[target.outputs[i].pin].port;
     uint32_t j = 0;
     while (j < dshot_port_count && dshot_ports[j] != port) {
       j++;

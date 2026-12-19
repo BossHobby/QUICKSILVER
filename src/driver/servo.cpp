@@ -53,19 +53,11 @@ void servo_init() {
   }
 
   gpio_pins_t pins[MOTOR_PIN_MAX] = {PIN_NONE};
-  for (uint32_t i = 0; i < MOTOR_PIN_MAX; i++) {
+  for (const uint32_t i : set_bits(output_masks.outputs)) {
     const profile_output_t *output = &profile.outputs[i];
-    if (output->protocol == OUTPUT_PROTOCOL_PWM && output->target_output < MOTOR_PIN_MAX) {
+    if (output->protocol == OUTPUT_PROTOCOL_PWM) {
       servo_values[output->target_output] = output_pwm_stop_value(i);
-    }
-  }
-  for (uint32_t i = 0; i < MOTOR_PIN_MAX; i++) {
-    if (!profile_output_slot_uses_protocol(i, OUTPUT_PROTOCOL_PWM)) {
-      continue;
-    }
-
-    if ((target.outputs[i].caps & OUTPUT_CAP_PWM) != 0) {
-      pins[i] = target.outputs[i].pin;
+      pins[output->target_output] = target.outputs[output->target_output].pin;
     }
   }
   servo_pwm_init(pins, pwm_hz, servo_values);

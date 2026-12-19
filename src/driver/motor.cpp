@@ -1,6 +1,7 @@
 #include "driver/motor.h"
 
 #include "control/control.h"
+#include "control/output.h"
 #include "core/profile.h"
 #include "core/project.h"
 #include "util/util.h"
@@ -21,7 +22,7 @@ extern void motor_dshot_beep();
 
 void motor_init() {
 #ifdef USE_MOTOR_DSHOT
-  if (profile_outputs_use_protocol(OUTPUT_PROTOCOL_DSHOT)) {
+  if (output_masks.protocol_slots[OUTPUT_PROTOCOL_DSHOT] != 0) {
     target_set_feature(FEATURE_BRUSHLESS);
     motor_dshot_init();
   } else {
@@ -29,7 +30,7 @@ void motor_init() {
   }
 #endif
 #ifdef USE_MOTOR_PWM
-  if (profile_outputs_use_protocol(OUTPUT_PROTOCOL_BRUSHED)) {
+  if (output_masks.protocol_slots[OUTPUT_PROTOCOL_BRUSHED] != 0) {
     target_reset_feature(FEATURE_BRUSHLESS);
     motor_pwm_init();
   }
@@ -38,7 +39,7 @@ void motor_init() {
 
 void motor_wait_for_ready() {
 #ifdef USE_MOTOR_DSHOT
-  if (profile_outputs_use_protocol(OUTPUT_PROTOCOL_DSHOT)) {
+  if (output_masks.protocol_slots[OUTPUT_PROTOCOL_DSHOT] != 0) {
     motor_dshot_wait_for_ready();
   }
 #endif
@@ -48,12 +49,12 @@ COLD_CODE void motor_beep() {
   motor_wait_for_ready();
 
 #ifdef USE_MOTOR_DSHOT
-  if (profile_outputs_use_protocol(OUTPUT_PROTOCOL_DSHOT)) {
+  if (output_masks.protocol_slots[OUTPUT_PROTOCOL_DSHOT] != 0) {
     motor_dshot_beep();
   }
 #endif
 #ifdef USE_MOTOR_PWM
-  if (profile_outputs_use_protocol(OUTPUT_PROTOCOL_BRUSHED)) {
+  if (output_masks.protocol_slots[OUTPUT_PROTOCOL_BRUSHED] != 0) {
     motor_pwm_beep();
   }
 #endif
@@ -91,12 +92,12 @@ HOT_CODE void motor_update() {
   motor_wait_for_ready();
 
 #ifdef USE_MOTOR_DSHOT
-  if (profile_outputs_use_protocol(OUTPUT_PROTOCOL_DSHOT)) {
+  if (output_masks.protocol_slots[OUTPUT_PROTOCOL_DSHOT] != 0) {
     motor_dshot_write(motor_values);
   }
 #endif
 #ifdef USE_MOTOR_PWM
-  if (profile_outputs_use_protocol(OUTPUT_PROTOCOL_BRUSHED)) {
+  if (output_masks.protocol_slots[OUTPUT_PROTOCOL_BRUSHED] != 0) {
     motor_pwm_write(motor_values);
   }
 #endif
@@ -110,7 +111,7 @@ HOT_CODE void motor_update() {
 
 void motor_set_direction(motor_direction_t dir) {
 #ifdef USE_MOTOR_DSHOT
-  if (profile_outputs_use_protocol(OUTPUT_PROTOCOL_DSHOT)) {
+  if (output_masks.protocol_slots[OUTPUT_PROTOCOL_DSHOT] != 0) {
     motor_dshot_set_direction(dir);
   }
 #endif
@@ -118,7 +119,7 @@ void motor_set_direction(motor_direction_t dir) {
 
 bool motor_direction_change_done() {
 #ifdef USE_MOTOR_DSHOT
-  if (profile_outputs_use_protocol(OUTPUT_PROTOCOL_DSHOT)) {
+  if (output_masks.protocol_slots[OUTPUT_PROTOCOL_DSHOT] != 0) {
     return motor_dshot_direction_change_done();
   }
 #endif

@@ -7,6 +7,7 @@
 
 #include "control/control.h"
 #include "control/mission.h"
+#include "control/output.h"
 #include "control/pid.h"
 #include "control/sixaxis.h"
 #ifdef VEHICLE_WING
@@ -314,7 +315,7 @@ COLD_CODE static void set_quic(quic_t *quic, cbor_value_t *dec) {
   case QUIC_VAL_PROFILE: {
     res = cbor_decode_profile_t(dec, &profile);
     // Decoding can update fields before reporting a malformed profile.
-    profile_output_update();
+    output_masks_update();
     pid_rates_update();
     sixaxis_orientation_update();
     control_filter_update(true);

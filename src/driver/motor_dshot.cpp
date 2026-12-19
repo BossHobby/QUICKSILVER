@@ -1,6 +1,7 @@
 #include "driver/motor_dshot.h"
 
 #include "control/control.h"
+#include "control/output.h"
 #include "core/profile.h"
 #include "core/project.h"
 #include "driver/time.h"
@@ -23,18 +24,10 @@ static motor_direction_t motor_dir = MOTOR_FORWARD;
 static motor_direction_t requested_dir = MOTOR_FORWARD;
 static bool dir_change_done = true;
 
-static bool dshot_motor_slot_active(uint32_t slot) {
-  if (slot >= DSHOT_OUTPUT_MAX) {
-    return false;
-  }
-  return target.outputs[slot].pin != PIN_NONE && (target.outputs[slot].caps & OUTPUT_CAP_DSHOT) != 0 &&
-         profile_output_slot_uses_protocol(slot, OUTPUT_PROTOCOL_DSHOT);
-}
-
 // Configured outputs the profile still assigns to DShot. A USB profile change
 // can move an output to another protocol without re-initializing the motors.
 static uint32_t dshot_active_mask() {
-  return dshot_motor_mask & profile_output_protocol_slots(OUTPUT_PROTOCOL_DSHOT);
+  return dshot_motor_mask & output_masks.protocol_slots[OUTPUT_PROTOCOL_DSHOT];
 }
 
 static void dshot_make_packet(uint8_t number, uint16_t value, bool telemetry) {
@@ -161,14 +154,10 @@ static uint16_t dshot_encode_motor_value(float value) {
 }
 
 void motor_dshot_init() {
-  dshot_motor_mask = 0;
+  dshot_motor_mask = output_masks.protocol_slots[OUTPUT_PROTOCOL_DSHOT] & ((1U << DSHOT_OUTPUT_MAX) - 1);
   motor_dir = MOTOR_FORWARD;
   requested_dir = MOTOR_FORWARD;
   dir_change_done = true;
-  for (uint32_t i = 0; i < DSHOT_OUTPUT_MAX; i++) {
-    if (dshot_motor_slot_active(i))
-      dshot_motor_mask |= 1U << i;
-  }
   dshot_init_outputs(dshot_motor_mask);
 }
 

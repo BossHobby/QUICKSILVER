@@ -1,6 +1,7 @@
 #include <unity.h>
 
 #include "control/control.h"
+#include "control/output.h"
 #include "control/rover/control.h"
 #include "core/profile.h"
 #include "driver/motor.h"
@@ -11,7 +12,6 @@ extern const profile_t default_profile;
 
 void setUp() {
   profile = default_profile;
-  profile_output_update();
   profile.motor.motor_limit = 100;
   state = {};
   flags = {};
@@ -29,6 +29,7 @@ void setUp() {
   target.outputs[0].caps = OUTPUT_CAP_PWM;
   target.outputs[3].pin = PIN_A3;
   target.outputs[3].caps = OUTPUT_CAP_PWM;
+  output_masks_update();
   servo_init();
 }
 void tearDown() {}

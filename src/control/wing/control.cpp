@@ -115,7 +115,7 @@ static void wing_apply_outputs(float throttle, float aileron, float elevator, fl
   state.mixer_source[OUTPUT_SOURCE_PITCH] = constrain(elevator, -1.0f, 1.0f);
   state.mixer_source[OUTPUT_SOURCE_YAW] = constrain(rudder, -1.0f, 1.0f);
   output_apply_mixer_rules();
-  output_finalize_motor_values();
+  output_scale_motors();
   output_write_values();
   wing_write_outputs();
 }
@@ -123,9 +123,9 @@ static void wing_apply_outputs(float throttle, float aileron, float elevator, fl
 COLD_CODE static void wing_apply_test_outputs() {
   for (uint32_t i = 0; i < MOTOR_PIN_MAX; i++) {
     state.output[i] = motor_test.value[i];
-    state.output_active[i] = profile.outputs[i].protocol != OUTPUT_PROTOCOL_NONE;
+    state.output_active[i] = (output_masks.outputs & (1U << i)) != 0;
   }
-  output_finalize_motor_values();
+  output_scale_motors();
   output_write_values();
   wing_write_outputs();
 }

@@ -36,20 +36,14 @@ static struct {
 } autotrim;
 
 static bool wing_autotrim_surface(uint8_t index) {
-  const profile_output_t *output = &profile.outputs[index];
-  if (output->protocol != OUTPUT_PROTOCOL_PWM || output->target_output >= MOTOR_PIN_MAX ||
-      target.outputs[output->target_output].pin == PIN_NONE ||
-      !(target.outputs[output->target_output].caps & OUTPUT_CAP_PWM) || !state.output_active[index]) {
+  if (output_masks.motors & (1U << index)) {
     return false;
   }
   bool surface = false;
-  for (uint8_t i = 0; i < MIXER_RULE_MAX; i++) {
+  for (const uint32_t i : set_bits(output_masks.rules)) {
     const profile_mixer_rule_t *rule = &profile.mixer[i];
-    if (rule->output_index != index || rule->weight == 0) {
+    if (rule->output_index != index) {
       continue;
-    }
-    if (rule->source == OUTPUT_SOURCE_THROTTLE) {
-      return false;
     }
     surface |= rule->source == OUTPUT_SOURCE_ROLL || rule->source == OUTPUT_SOURCE_PITCH || rule->source == OUTPUT_SOURCE_YAW;
   }
@@ -60,7 +54,7 @@ static bool wing_autotrim_surface(uint8_t index) {
 // remain in the mix after trimming, so the trim must not absorb them.
 static float wing_autotrim_surface_command(uint8_t index) {
   float value = 0.0f;
-  for (uint8_t i = 0; i < MIXER_RULE_MAX; i++) {
+  for (const uint32_t i : set_bits(output_masks.rules)) {
     const profile_mixer_rule_t *rule = &profile.mixer[i];
     if (rule->output_index != index)
       continue;

@@ -755,54 +755,6 @@ const profile_t default_profile = {
 // the actual profile
 FAST_RAM profile_t profile;
 
-// Derived configuration, rebuilt at boot and after profile decoding.
-// Hardware pin/timer allocation still follows the existing initialization path.
-static uint16_t output_protocol_slots[OUTPUT_PROTOCOL_PWM + 1];
-static uint8_t output_protocols;
-// Outputs fed by a weighted throttle mixer rule, by output index.
-static uint16_t output_throttle_outputs;
-static_assert(MOTOR_PIN_MAX <= 16);
-
-void profile_output_update() {
-  memset(output_protocol_slots, 0, sizeof(output_protocol_slots));
-  output_protocols = 0;
-  for (uint32_t i = 0; i < MOTOR_PIN_MAX; i++) {
-    const profile_output_t *output = &profile.outputs[i];
-    if (output->protocol > OUTPUT_PROTOCOL_PWM) {
-      continue;
-    }
-    output_protocols |= 1U << output->protocol;
-    if (output->target_output < MOTOR_PIN_MAX) {
-      output_protocol_slots[output->protocol] |= 1U << output->target_output;
-    }
-  }
-
-  output_throttle_outputs = 0;
-  for (uint32_t i = 0; i < MIXER_RULE_MAX; i++) {
-    const profile_mixer_rule_t *rule = &profile.mixer[i];
-    if (rule->source == OUTPUT_SOURCE_THROTTLE && rule->weight != 0 && rule->output_index < MOTOR_PIN_MAX) {
-      output_throttle_outputs |= 1U << rule->output_index;
-    }
-  }
-}
-
-bool profile_output_slot_uses_protocol(uint8_t target_output, output_protocol_t protocol) {
-  return target_output < MOTOR_PIN_MAX && protocol <= OUTPUT_PROTOCOL_PWM &&
-         (output_protocol_slots[protocol] & (1U << target_output)) != 0;
-}
-
-bool profile_output_has_throttle(uint8_t output_index) {
-  return output_index < MOTOR_PIN_MAX && (output_throttle_outputs & (1U << output_index)) != 0;
-}
-
-bool profile_outputs_use_protocol(output_protocol_t protocol) {
-  return protocol <= OUTPUT_PROTOCOL_PWM && (output_protocols & (1U << protocol)) != 0;
-}
-
-uint16_t profile_output_protocol_slots(output_protocol_t protocol) {
-  return protocol <= OUTPUT_PROTOCOL_PWM ? output_protocol_slots[protocol] : 0;
-}
-
 void profile_mutex_init() {
   profile_mutex = xSemaphoreCreateMutexStatic(&profile_mutex_storage);
   configASSERT(profile_mutex);
@@ -810,8 +762,8 @@ void profile_mutex_init() {
 
 // Fills the supplied profile with the generic defaults plus the target-derived
 // overrides (gyro orientation, voltage scales). Does not touch the live global
-// profile or the output protocol snapshot; callers refresh the snapshot with
-// profile_output_update() once the live profile is final.
+// profile or the output masks; callers refresh them with
+// output_masks_update() once the live profile is final.
 void profile_set_defaults(profile_t *p) {
   memcpy(p, &default_profile, sizeof(profile_t));
 

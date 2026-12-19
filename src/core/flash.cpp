@@ -3,6 +3,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "control/output.h"
 #include "core/failloop.h"
 #include "core/profile.h"
 #include "core/project.h"
@@ -157,7 +158,7 @@ void flash_load() {
     fmc_read_buf(PROFILE_STORAGE_OFFSET, buffer, PROFILE_STORAGE_SIZE);
     memcpy((uint8_t *)&profile, buffer + FMC_MAGIC_SIZE, sizeof(profile_t));
   }
-  profile_output_update();
+  output_masks_update();
 
   if (flash_compare_magic(MISSION_STORAGE_OFFSET, MISSION_STORAGE_MAGIC)) {
     fmc_read_buf(MISSION_STORAGE_OFFSET, buffer, MISSION_STORAGE_SIZE);

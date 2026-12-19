@@ -38,7 +38,6 @@ void setUp() {
   profile_mutex_init();
   profile = default_profile;
   wing_test_linear_surfaces();
-  profile_output_update();
   state = {};
   flash_storage = {};
   flags = {};
@@ -60,18 +59,19 @@ void setUp() {
     target.outputs[i].pin = (gpio_pins_t)(PIN_A0 + i);
     target.outputs[i].caps = OUTPUT_CAP_PWM | OUTPUT_CAP_DSHOT;
   }
+  output_masks_update();
 }
 void tearDown() {}
 
 static void pwm_motor() {
   profile.outputs[0].protocol = OUTPUT_PROTOCOL_PWM;
-  profile_output_update();
+  output_masks_update();
   servo_init();
 }
 static void write_throttle(float value) {
   state.mixer_source[OUTPUT_SOURCE_THROTTLE] = value;
   output_apply_mixer_rules();
-  output_finalize_motor_values();
+  output_scale_motors();
   output_write_values();
   output_write_all();
 }
@@ -986,6 +986,7 @@ static void test_autotrim_bounds_centers_and_excludes_throttle_mixes() {
   pwm_motor();
   // A PWM throttle output must not be trimmed even with a roll mix attached.
   profile.mixer[6] = {.output_index = 0, .source = OUTPUT_SOURCE_ROLL, .weight = 10};
+  output_masks_update();
   state.rx_filtered.roll = 0.8f;
   start_autotrim();
   finish_autotrim();
@@ -1023,6 +1024,7 @@ static void test_autotrim_leaves_channel_mixes_out_of_trim() {
   arm();
   // Flaperon with flaps up at -30%, cancelled by the existing trim.
   profile.mixer[6] = {.output_index = 1, .source = OUTPUT_SOURCE_RX_CHANNEL, .source_index = 5, .weight = 30};
+  output_masks_update();
   state.rx_channels[5] = 0;
   profile.outputs[1].trim = 300;
   state.rx_filtered.roll = 0.2f;
@@ -1086,6 +1088,7 @@ static void test_autotrim_reports_missing_surfaces() {
     if (profile.mixer[i].source != OUTPUT_SOURCE_THROTTLE)
       profile.mixer[i] = {};
   }
+  output_masks_update();
   state.aux_active |= 1U << AUX_AUTOTRIM;
   control();
   TEST_ASSERT_EQUAL(WING_AUTOTRIM_NO_SURFACE, state.wing_autotrim_state);

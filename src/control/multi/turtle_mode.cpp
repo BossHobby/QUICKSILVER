@@ -3,6 +3,7 @@
 #include <math.h>
 
 #include "control/control.h"
+#include "control/output.h"
 #include "core/profile.h"
 #include "core/project.h"
 #include "driver/motor.h"
@@ -24,7 +25,7 @@ static uint8_t turtle_dir = 0;
 static uint8_t last_armed_state_turtle = 0;
 
 COLD_CODE void turtle_mode_start() {
-  if (!profile_outputs_use_protocol(OUTPUT_PROTOCOL_DSHOT)) {
+  if (output_masks.protocol_slots[OUTPUT_PROTOCOL_DSHOT] == 0) {
     return;
   }
 
@@ -42,7 +43,7 @@ COLD_CODE void turtle_mode_start() {
 }
 
 void turtle_mode_cancel() {
-  if (!profile_outputs_use_protocol(OUTPUT_PROTOCOL_DSHOT)) {
+  if (output_masks.protocol_slots[OUTPUT_PROTOCOL_DSHOT] == 0) {
     return;
   }
 
@@ -125,7 +126,7 @@ COLD_CODE static void turtle_mode_step() {
 }
 
 void turtle_mode_update() {
-  if (!profile_outputs_use_protocol(OUTPUT_PROTOCOL_DSHOT)) {
+  if (output_masks.protocol_slots[OUTPUT_PROTOCOL_DSHOT] == 0) {
     return;
   }
 

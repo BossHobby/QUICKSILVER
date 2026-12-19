@@ -224,19 +224,12 @@ HOT_CODE void control() {
       flags.on_ground = 1;
     }
     motor_test_calc(motortest_usb);
-#ifndef NOMOTORS
-    output_finalize_motor_values();
-    output_write_values();
-#endif
   } else if (!flags.arm_state || control_failsafe_active() || (flags.turtle && !flags.turtle_ready) || (state.throttle < IDLE_THR)) {
     flags.on_ground = 1;
     state.throttle = 0.0f;
     state.thrsum = 0.0f;
     motor_set_all(MOTOR_OFF);
-#ifndef NOMOTORS
     output_activate_count(0);
-    output_write_values();
-#endif
   } else {
     flags.on_ground = 0;
 
@@ -246,11 +239,13 @@ HOT_CODE void control() {
     // gain * (throttle - PT1(throttle)) here, with a corner near 15 Hz derived
     // from the loop time, as Betaflight does.
     motor_mixer_calc();
-#ifndef NOMOTORS
-    output_finalize_motor_values();
-    output_write_values();
-#endif
   }
+
+  // One call for every branch above: each call site inlines its own copy.
+#ifndef NOMOTORS
+  output_scale_motors();
+  output_write_values();
+#endif
 
 #ifdef MOTOR_BEEPS
   // Airborne failsafe RTH still needs motor updates past the beeper timeout.

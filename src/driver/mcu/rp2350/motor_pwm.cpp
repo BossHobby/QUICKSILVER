@@ -2,6 +2,7 @@
 
 #include <hardware/pwm.h>
 
+#include "control/output.h"
 #include "core/profile.h"
 #include "core/project.h"
 #include "driver/gpio.h"
@@ -24,11 +25,10 @@ void motor_pwm_init() {
   gpio_init.pull = GPIO_NO_PULL;
 
   for (uint32_t i = 0; i < MOTOR_PIN_MAX; i++) {
-    const gpio_pins_t pin = target.outputs[i].pin;
-    if (pin == PIN_NONE || (target.outputs[i].caps & OUTPUT_CAP_BRUSHED) == 0 ||
-        !profile_output_slot_uses_protocol(i, OUTPUT_PROTOCOL_BRUSHED)) {
+    if (!(output_masks.protocol_slots[OUTPUT_PROTOCOL_BRUSHED] & (1U << i))) {
       continue;
     }
+    const gpio_pins_t pin = target.outputs[i].pin;
 
     for (uint32_t j = 0; j < GPIO_AF_MAX; j++) {
       const gpio_af_t *func = &gpio_pin_afs[j];

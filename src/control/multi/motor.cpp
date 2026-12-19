@@ -41,14 +41,6 @@ static float overthrottlefilt = 0.0f;
 
 extern profile_t profile;
 
-static bool motor_slot_is_mixed(uint32_t i) {
-  if (!state.output_active[i]) {
-    return false;
-  }
-  const output_protocol_t protocol = profile.outputs[i].protocol;
-  return protocol == OUTPUT_PROTOCOL_DSHOT || protocol == OUTPUT_PROTOCOL_BRUSHED;
-}
-
 // Motor speed follows command x voltage, so the PID output scales with the
 // chemistry's reference over the cell voltage to keep its authority through
 // the pack. A cell cannot read above the detection divisor, so the
@@ -67,33 +59,26 @@ static float motor_voltage_compensation() {
 static void motor_brushless_mixer_scale_calc(float throttle) {
   // Before lift-off, add throttle directly without airmode scaling/boost.
   if (flags.on_ground || !flags.in_air) {
-    for (uint32_t i = 0; i < MOTOR_PIN_MAX; i++) {
-      if (motor_slot_is_mixed(i)) {
-        state.output[i] += throttle;
-      }
+    for (const uint32_t i : set_bits(output_masks.mixed_motors)) {
+      state.output[i] += throttle;
     }
+    return;
+  }
+
+  if (output_masks.mixed_motors == 0) {
     return;
   }
 
   float min = FLT_MAX;
   float max = -FLT_MAX;
-  bool has_motor = false;
 
-  for (uint32_t i = 0; i < MOTOR_PIN_MAX; i++) {
-    if (!motor_slot_is_mixed(i)) {
-      continue;
-    }
-    has_motor = true;
+  for (const uint32_t i : set_bits(output_masks.mixed_motors)) {
     if (state.output[i] < min) {
       min = state.output[i];
     }
     if (state.output[i] > max) {
       max = state.output[i];
     }
-  }
-
-  if (!has_motor) {
-    return;
   }
 
   const float range = max - min;
@@ -103,10 +88,8 @@ static void motor_brushless_mixer_scale_calc(float throttle) {
   const float scaled_max = max * scale;
   const float scaled_throttle = constrain(throttle, -scaled_min, 1.0f - scaled_max);
 
-  for (uint32_t i = 0; i < MOTOR_PIN_MAX; i++) {
-    if (motor_slot_is_mixed(i)) {
-      state.output[i] = state.output[i] * scale + scaled_throttle;
-    }
+  for (const uint32_t i : set_bits(output_masks.mixed_motors)) {
+    state.output[i] = state.output[i] * scale + scaled_throttle;
   }
 }
 
@@ -114,10 +97,7 @@ static void motor_brushed_mixer_scale_calc(float throttle) {
   // throttle reduction
   float overthrottle = 0.0f;
 
-  for (uint32_t i = 0; i < MOTOR_PIN_MAX; i++) {
-    if (!motor_slot_is_mixed(i)) {
-      continue;
-    }
+  for (const uint32_t i : set_bits(output_masks.mixed_motors)) {
     state.output[i] += throttle;
 
     if (state.output[i] > overthrottle)
@@ -148,10 +128,8 @@ static void motor_brushed_mixer_scale_calc(float throttle) {
   overthrottle *= ((float)MIX_THROTTLE_REDUCTION_PERCENT / 100.0f);
 
   if (overthrottle > 0.0f) { // exceeding max motor thrust
-    for (uint32_t i = 0; i < MOTOR_PIN_MAX; i++) {
-      if (motor_slot_is_mixed(i)) {
-        state.output[i] -= overthrottle;
-      }
+    for (const uint32_t i : set_bits(output_masks.mixed_motors)) {
+      state.output[i] -= overthrottle;
     }
   }
 
@@ -159,8 +137,8 @@ static void motor_brushed_mixer_scale_calc(float throttle) {
   if (flags.in_air == 1) {
     float underthrottle = 0.0f;
 
-    for (uint32_t i = 0; i < MOTOR_PIN_MAX; i++) {
-      if (motor_slot_is_mixed(i) && state.output[i] < underthrottle)
+    for (const uint32_t i : set_bits(output_masks.mixed_motors)) {
+      if (state.output[i] < underthrottle)
         underthrottle = state.output[i];
     }
 
@@ -169,9 +147,8 @@ static void motor_brushed_mixer_scale_calc(float throttle) {
       underthrottle = -(float)MIX_THROTTLE_INCREASE_MAX;
 
     if (underthrottle < 0.0f) {
-      for (uint32_t i = 0; i < MOTOR_PIN_MAX; i++) {
-        if (motor_slot_is_mixed(i))
-          state.output[i] -= underthrottle;
+      for (const uint32_t i : set_bits(output_masks.mixed_motors)) {
+        state.output[i] -= underthrottle;
       }
     }
   }
@@ -182,7 +159,7 @@ COLD_CODE void motor_test_calc(bool motortest_usb) {
     // set mix according to values we got via usb
     for (uint32_t i = 0; i < MOTOR_PIN_MAX; i++) {
       state.output[i] = motor_test.value[i];
-      state.output_active[i] = profile.outputs[i].protocol != OUTPUT_PROTOCOL_NONE;
+      state.output_active[i] = (output_masks.outputs & (1U << i)) != 0;
     }
   } else {
     output_activate_count(MULTI_MOTOR_COUNT);
@@ -229,7 +206,7 @@ HOT_CODE void motor_mixer_calc(void) {
 
   output_apply_mixer_rules();
 
-  if (profile_outputs_use_protocol(OUTPUT_PROTOCOL_DSHOT)) {
+  if (output_masks.protocol_slots[OUTPUT_PROTOCOL_DSHOT] != 0) {
     motor_brushless_mixer_scale_calc(state.throttle);
   } else {
     motor_brushed_mixer_scale_calc(state.throttle);

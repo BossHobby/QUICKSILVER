@@ -8,6 +8,7 @@
 #include "control/multi/motor.h"
 #include "control/multi/navigation.h"
 #include "control/navigation.h"
+#include "control/output.h"
 #include "control/pid.h"
 #include "control/sixaxis.h"
 #include "core/profile.h"
@@ -261,6 +262,7 @@ struct flight_t {
       target.outputs[pin].pin = static_cast<gpio_pins_t>(PIN_A0 + pin);
       target.outputs[pin].caps = OUTPUT_CAP_DSHOT;
     }
+    output_masks_update();
     for (auto &aux : profile.receiver.aux) aux = {RX_CHANNEL_OFF, 0, 0};
     profile.receiver.aux[AUX_ARMING] = {static_cast<rx_channel_t>(4), AUX_VALUE_MID, AUX_VALUE_MAX};
     profile.receiver.aux[AUX_RETURN_TO_HOME] = {static_cast<rx_channel_t>(5), AUX_VALUE_MID, AUX_VALUE_MAX};
@@ -1662,6 +1664,10 @@ static float mixer_roll_spread(float cell_voltage) {
 
 void test_motor_voltage_compensation() {
   profile_set_defaults(&profile);
+  for (unsigned i = 0; i < MULTI_MOTOR_COUNT; i++) {
+    target.outputs[profile.outputs[i].target_output] = {.pin = static_cast<gpio_pins_t>(PIN_A0 + i), .caps = OUTPUT_CAP_DSHOT};
+  }
+  output_masks_update();
   flags.in_air = 0;
   state.lipo_cell_count = 1;
   state.throttle = 0.5f;

@@ -137,7 +137,7 @@ extern void test_sdft_resets_history_on_sample_rate_change();
 // Filter tests
 extern void test_filter_init(void);
 extern void test_filter_coeff_applies_type_change(void);
-extern void test_output_protocol_snapshot_updates_explicitly(void);
+extern void test_output_masks_hold_only_usable_outputs_and_rules(void);
 extern void test_target_decode_keeps_dshot_on_the_first_outputs(void);
 extern void test_atan2approx_accuracy(void);
 extern void test_filter_reconfigure_type(void);
@@ -447,7 +447,7 @@ int main(int argc, char **argv) {
   // Filter tests
   RUN_TEST(test_filter_init);
   RUN_TEST(test_filter_coeff_applies_type_change);
-  RUN_TEST(test_output_protocol_snapshot_updates_explicitly);
+  RUN_TEST(test_output_masks_hold_only_usable_outputs_and_rules);
   RUN_TEST(test_target_decode_keeps_dshot_on_the_first_outputs);
   RUN_TEST(test_atan2approx_accuracy);
   RUN_TEST(test_filter_reconfigure_type);

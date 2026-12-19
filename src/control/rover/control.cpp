@@ -61,8 +61,8 @@ static rover_steer_mode_t rover_active_steer_mode() {
 }
 
 static uint8_t rover_output_index_for_source(output_source_t source) {
-  for (uint8_t i = 0; i < MIXER_RULE_MAX; i++) {
-    if (profile.mixer[i].source == source && profile.mixer[i].weight != 0 && profile.mixer[i].output_index < MOTOR_PIN_MAX) {
+  for (const uint32_t i : set_bits(output_masks.rules)) {
+    if (profile.mixer[i].source == source) {
       return profile.mixer[i].output_index;
     }
   }
@@ -264,7 +264,7 @@ static void rover_apply_outputs(float throttle, float steering) {
   state.mixer_source[OUTPUT_SOURCE_YAW] = constrain(steering, -1.0f, 1.0f);
 
   output_apply_mixer_rules();
-  output_finalize_motor_values();
+  output_scale_motors();
   output_write_values();
   output_write_all();
 }

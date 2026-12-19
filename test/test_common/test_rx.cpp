@@ -6,6 +6,7 @@
 #include <unistd.h>
 
 #include "control/control.h"
+#include "control/output.h"
 #include "core/profile.h"
 #include "core/target.h"
 #include "core/tasks.h"
@@ -446,7 +447,7 @@ static void io_test_flight(void *) {
   flags = {};
   state = {};
   profile_set_defaults(&profile);
-  profile_output_update();
+  output_masks_update();
   profile.receiver.protocol = RX_PROTOCOL_INVALID;
   profile.serial.gps = SERIAL_PORT_INVALID;
   profile.voltage.lipo_cell_count = 1;
@@ -511,7 +512,7 @@ static void io_cadence_test_flight(void *) {
   flags = {};
   state = {};
   profile_set_defaults(&profile);
-  profile_output_update();
+  output_masks_update();
   profile.receiver.protocol = RX_PROTOCOL_INVALID;
   profile.serial.gps = SERIAL_PORT_INVALID;
   profile.voltage.lipo_cell_count = 1;

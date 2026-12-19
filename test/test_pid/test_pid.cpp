@@ -5,6 +5,7 @@
 #include <unity.h>
 
 // Include mock helpers
+#include "control/output.h"
 #include "mock_helpers.h"
 #include "mock_outputs.h"
 
@@ -223,7 +224,7 @@ void test_multi_brushless_mixer_pre_air_negative_and_hex(void) {
     target.outputs[i] = {.pin = (gpio_pins_t)(PIN_A0 + i), .caps = OUTPUT_CAP_DSHOT};
     profile.mixer[i] = {.output_index = (uint8_t)i, .source = OUTPUT_SOURCE_ROLL, .weight = (int8_t)(i < 3 ? 100 : -100)};
   }
-  profile_output_update();
+  output_masks_update();
 
   // Before in_air latches, throttle must still be applied to every active motor.
   flags.arm_state = 1;
@@ -240,6 +241,7 @@ void test_multi_brushless_mixer_pre_air_negative_and_hex(void) {
   for (uint32_t i = 0; i < 6; i++) {
     profile.mixer[i] = {.output_index = (uint8_t)i, .source = OUTPUT_SOURCE_ROLL, .weight = -100};
   }
+  output_masks_update();
   flags.in_air = 1;
   state.throttle = 0.5f;
   state.pidoutput = {{0.2f, 0.0f, 0.0f}};
@@ -262,7 +264,7 @@ void test_multi_usb_motortest_stays_disarmed_on_ground(void) {
   profile.outputs[6] = {.target_output = 6, .protocol = OUTPUT_PROTOCOL_PWM, .trim = 100, .min = -1000, .max = 1000};
   target.outputs[6] = {.pin = (gpio_pins_t)(PIN_A0 + 6), .caps = OUTPUT_CAP_PWM};
   motor_test.value[6] = MOTOR_OFF;
-  profile_output_update();
+  output_masks_update();
 
   flags.usb_active = 1;
   flags.on_ground = 1;
@@ -295,7 +297,7 @@ void test_multi_turtle_mode_arming_failsafe_and_in_air(void) {
     profile.outputs[i] = {.target_output = (uint8_t)i, .protocol = OUTPUT_PROTOCOL_DSHOT, .min = 0, .max = 1000};
     target.outputs[i] = {.pin = (gpio_pins_t)(PIN_A0 + i), .caps = OUTPUT_CAP_DSHOT};
   }
-  profile_output_update();
+  output_masks_update();
 
   // Clear arming latch with RX ready and arm switch low.
   flags.rx_ready = 1;

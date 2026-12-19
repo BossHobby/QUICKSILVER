@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "control/control.h"
+#include "control/output.h"
 #include "core/debug.h"
 #include "core/flash.h"
 #include "core/profile.h"
@@ -593,11 +594,7 @@ static void msp_process_serial_cmd(msp_t *msp, msp_magic_t magic, uint16_t cmd, 
 #ifdef VEHICLE_ROVER
     const uint8_t motor_count = 1;
 #elif defined(VEHICLE_WING)
-    uint8_t motor_count = 0;
-    for (uint8_t i = 0; i < MOTOR_PIN_MAX; i++) {
-      if (profile.outputs[i].protocol != OUTPUT_PROTOCOL_NONE && profile_output_has_throttle(i))
-        motor_count++;
-    }
+    uint8_t motor_count = __builtin_popcount(output_masks.motors);
     if (motor_count == 0)
       motor_count = 1;
 #else

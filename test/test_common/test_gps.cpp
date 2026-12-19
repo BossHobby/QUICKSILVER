@@ -2,6 +2,7 @@
 #include <string.h>
 
 #include "control/control.h"
+#include "control/output.h"
 #include "core/profile.h"
 #include "driver/serial.h"
 #include "driver/time.h"
@@ -150,7 +151,7 @@ void test_gps_nav_sat_counts_all_satellites() {
 
 void test_gps_configuration_and_fix_validity() {
   profile_set_defaults(&profile);
-  profile_output_update();
+  output_masks_update();
   TEST_ASSERT_EQUAL_UINT8(GPS_CONSTELLATION_GPS | GPS_CONSTELLATION_GALILEO, profile.gps.constellations);
   uint8_t encoded[4096];
   cbor_value_t encoder;
