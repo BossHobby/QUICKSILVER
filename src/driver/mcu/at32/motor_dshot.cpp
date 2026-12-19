@@ -18,7 +18,7 @@ void dshot_init_gpio_port(dshot_gpio_port_t *port) {
   rcc_enable(tim->rcc);
 
   // setup timer to 1/3 of the full bit time
-  tmr_base_init(tim->instance, DSHOT_SYMBOL_TIME, 0);
+  tmr_base_init(tim->instance, dshot_symbol_time, 0);
   tmr_clock_source_div_set(tim->instance, TMR_CLOCK_DIV1);
   tmr_cnt_dir_set(tim->instance, TMR_COUNT_UP);
   tmr_period_buffer_enable(tim->instance, TRUE);
@@ -56,16 +56,17 @@ void dshot_init_gpio_port(dshot_gpio_port_t *port) {
 
   interrupt_enable(dma->irq, DMA_PRIORITY);
 
+  port->tim = tim->instance;
+  port->dma = dma;
+
   tmr_counter_enable(tim->instance, TRUE);
 }
 
 void dshot_dma_setup_output(uint32_t index) {
   const dshot_gpio_port_t *port = &dshot_gpio_ports[index];
+  const dma_stream_def_t *dma = port->dma;
 
-  const timer_def_t *tim = &timer_defs[TIMER_TAG_TIM(port->timer_tag)];
-  tmr_period_value_set(tim->instance, DSHOT_SYMBOL_TIME);
-
-  const dma_stream_def_t *dma = &dma_stream_defs[target.dma[port->dma_device].dma];
+  tmr_period_value_set(port->tim, dshot_symbol_time);
   dma->stream->ctrl_bit.dtd = 1; // DMA_DIR_MEMORY_TO_PERIPHERAL
   dma->stream->ctrl_bit.mwidth = DMA_MEMORY_DATA_WIDTH_WORD;
   dma->stream->ctrl_bit.pwidth = DMA_PERIPHERAL_DATA_WIDTH_WORD;
@@ -77,45 +78,51 @@ void dshot_dma_setup_output(uint32_t index) {
   timer_enable_dma_request(TIMER_TAG_TIM(port->timer_tag), TIMER_TAG_CH(port->timer_tag), true);
 }
 
+HOT_CODE void dshot_port_set_output(uint32_t index) {
+  const dshot_gpio_port_t *port = &dshot_gpio_ports[index];
+  ATOMIC_BLOCK_ALL {
+    port->gpio->cfgr = (port->gpio->cfgr & ~port->moder_mask) | port->moder_output;
+  }
+}
+
+HOT_CODE void dshot_port_set_input(uint32_t index) {
+  const dshot_gpio_port_t *port = &dshot_gpio_ports[index];
+  ATOMIC_BLOCK_ALL {
+    port->gpio->cfgr &= ~port->moder_mask;
+  }
+}
+
 void dshot_dma_setup_input(uint32_t index) {
   const dshot_gpio_port_t *port = &dshot_gpio_ports[index];
+  const dma_stream_def_t *dma = port->dma;
 
-  const timer_def_t *tim = &timer_defs[TIMER_TAG_TIM(port->timer_tag)];
-  tmr_period_value_set(tim->instance, GCR_SYMBOL_TIME);
-
-  const dma_stream_def_t *dma = &dma_stream_defs[target.dma[port->dma_device].dma];
+  tmr_period_value_set(port->tim, gcr_symbol_time);
   dma->stream->ctrl_bit.dtd = 0; // DMA_DIR_PERIPHERAL_TO_MEMORY
   dma->stream->ctrl_bit.mwidth = DMA_MEMORY_DATA_WIDTH_HALFWORD;
   dma->stream->ctrl_bit.pwidth = DMA_PERIPHERAL_DATA_WIDTH_HALFWORD;
   dma->stream->paddr = (uint32_t)(&port->gpio->idt);
-  dma->stream->maddr = (uint32_t)(&dshot_input_buffer[index][0]);
-  dma->stream->dtcnt_bit.cnt = GCR_DMA_BUFFER_SIZE;
+  dma->stream->maddr = (uint32_t)(&dshot_input_buffer[dshot_input_index][index][0]);
+  dma->stream->dtcnt_bit.cnt = gcr_sample_count;
 
   dma_channel_enable(dma->stream, TRUE);
   timer_enable_dma_request(TIMER_TAG_TIM(port->timer_tag), TIMER_TAG_CH(port->timer_tag), true);
 }
 
 void dshot_dma_isr(const dma_device_t dev) {
-  const dma_stream_def_t *dma = &dma_stream_defs[target.dma[dev].dma];
+  const dshot_gpio_port_t *port = dshot_gpio_for_device(dev);
+  const dma_stream_def_t *dma = port->dma;
 
   dma_clear_flag_tc(dma);
   dma_channel_enable(dma->stream, FALSE);
 
-  const dshot_gpio_port_t *port = dshot_gpio_for_device(dev);
   timer_enable_dma_request(TIMER_TAG_TIM(port->timer_tag), TIMER_TAG_CH(port->timer_tag), false);
 
   dshot_phase = dshot_phase - 1;
 
   if (profile.motor.dshot_telemetry && dshot_phase == dshot_gpio_port_count) {
-    // output phase done, lets swap to input
-    for (uint32_t i = 0; i < DSHOT_OUTPUT_MAX; i++) {
-      if (target.outputs[i].pin == PIN_NONE || (target.outputs[i].caps & OUTPUT_CAP_DSHOT) == 0 ||
-          !profile_output_slot_uses_protocol(i, OUTPUT_PROTOCOL_DSHOT)) {
-        continue;
-      }
-      dshot_gpio_init_input(target.outputs[i].pin);
-    }
+    // Output phase done: switch all active pins per port to input and start reply capture.
     for (uint32_t j = 0; j < dshot_gpio_port_count; j++) {
+      dshot_port_set_input(j);
       dshot_dma_setup_input(j);
     }
   }

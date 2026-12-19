@@ -362,7 +362,8 @@ typedef struct {
   float output[MOTOR_PIN_MAX];
   uint8_t output_active[MOTOR_PIN_MAX];
   float thrsum;                      // average of all 4 motor thrusts
-  uint32_t dshot_rpm[DSHOT_OUTPUT_MAX]; // eRPM / 100 per DShot target output slot, written by the DShot driver
+  uint32_t dshot_rpm[DSHOT_OUTPUT_MAX]; // eRPM / 100 per DShot target output slot, held through short reply losses; written by the DShot driver
+  uint8_t dshot_errors[DSHOT_OUTPUT_MAX]; // % of the bidirectional DShot replies received over 1000 frames that were corrupt, per slot; skipped replies do not count; written by the DShot driver
 
   // Wing.
   wing_launch_state_t wing_launch_state;
@@ -472,6 +473,7 @@ typedef struct {
   ARRAY_MEMBER(output_active, MOTOR_PIN_MAX, uint8_t)  \
   MEMBER(thrsum, float)                                \
   ARRAY_MEMBER(dshot_rpm, DSHOT_OUTPUT_MAX, uint32_t)  \
+  ARRAY_MEMBER(dshot_errors, DSHOT_OUTPUT_MAX, uint8_t) \
   MEMBER(wing_launch_state, uint8_t)                   \
   MEMBER(wing_autotrim_state, uint8_t)                 \
   MEMBER(wing_nav_state, uint8_t)                      \

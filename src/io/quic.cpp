@@ -18,6 +18,9 @@
 #include "core/profile.h"
 #include "core/tasks.h"
 #include "driver/motor.h"
+#ifdef USE_DSHOT_BITBANG
+#include "driver/motor_dshot.h"
+#endif
 #include "driver/osd/osd.h"
 #include "driver/osd/max7456.h"
 #include "driver/reset.h"
@@ -315,6 +318,9 @@ COLD_CODE static void set_quic(quic_t *quic, cbor_value_t *dec) {
     pid_rates_update();
     sixaxis_orientation_update();
     control_filter_update(true);
+#ifdef USE_DSHOT_BITBANG
+    dshot_refresh_timing();
+#endif
     check_cbor_error(QUIC_CMD_SET);
 
     flash_save();

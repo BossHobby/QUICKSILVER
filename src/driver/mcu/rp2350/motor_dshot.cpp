@@ -94,7 +94,8 @@ static void dshot_init_slot(uint32_t slot) {
   pio_sm_init(pio, sm, offset, &config);
 
   // Load Y with the reply sample count, then drive the idle level.
-  pio_sm_put(pio, sm, bidir ? GCR_DMA_BUFFER_SIZE - 1 : 0);
+  const uint32_t sample_count = dshot_gcr_buffer_size();
+  pio_sm_put(pio, sm, bidir ? sample_count - 1 : 0);
   pio_sm_exec(pio, sm, pio_encode_pull(false, true));
   pio_sm_exec(pio, sm, pio_encode_mov(pio_y, pio_osr));
   pio_sm_exec(pio, sm, pio_encode_set(pio_pins, 0));
@@ -106,7 +107,7 @@ static void dshot_init_slot(uint32_t slot) {
   channel_config_set_dreq(&dma, pio_get_dreq(pio, sm, false));
   channel_config_set_read_increment(&dma, false);
   channel_config_set_write_increment(&dma, true);
-  dma_channel_configure(channel, &dma, dshot_reply[slot], &pio->rxf[sm], GCR_DMA_BUFFER_SIZE, false);
+  dma_channel_configure(channel, &dma, dshot_reply[slot], &pio->rxf[sm], sample_count, false);
 
   pio_sm_set_enabled(pio, sm, true);
 }
@@ -121,11 +122,12 @@ void dshot_init_outputs(uint32_t mask) {
   dshot_frame_mask = 0;
 }
 
-// Replies of the previous frame; cold for the same reason as on the other MCUs.
-COLD_CODE static void dshot_read_telemetry(uint32_t active) {
+// Replies of the previous frame.
+HOT_CODE static void dshot_read_telemetry(uint32_t active) {
+  const uint32_t sample_count = dshot_gcr_buffer_size();
   for (uint32_t i = 0; i < DSHOT_OUTPUT_MAX; i++) {
     if (active & dshot_frame_mask & (1U << i))
-      state.dshot_rpm[i] = dshot_decode_gcr((uint16_t *)dshot_reply[i], 1);
+      dshot_update_rpm(i, dshot_decode_gcr((uint16_t *)dshot_reply[i], 1, sample_count));
   }
 }
 
