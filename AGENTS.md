@@ -37,6 +37,7 @@ Environment names include the vehicle prefix. Current `platformio.ini` and gener
 - MCU build: `pio run -e multi-stm32g473`; board build: `pio run -e multi-befh-betafpvg473_v2`.
 - Main MCU coverage: `pio run -e multi-stm32f405 -e multi-stm32f411 -e multi-stm32f745 -e multi-stm32f765 -e multi-stm32f722 -e multi-stm32h743 -e multi-stm32g473 -e multi-at32f435 -e multi-at32f435m`.
 - Native tests: `pio test -e multi-test -e rover-test -e wing-test`. Append `--filter test_common` for shared suites or select e.g. `pio test -e wing-test --filter test_wing`. Add `-v` for diagnostics.
+- Different environments can build and test at the same time, e.g. one `pio test -e <vehicle>-test` process per vehicle. In a fresh clone let one build finish first; PlatformIO fails when two processes create `.pio/cache` at once. Do not run two processes for one environment, or for boards sharing an MCU build: they write the same objects.
 - Simulators: `multi-simulator`, `rover-simulator`, `wing-simulator`.
 - Test meaningful behavior and reachable transitions, not implementation details. Run checks appropriate to the change; distinguish build/test evidence from hardware validation. Report and investigate intermittent failures rather than silently rerunning until green.
 

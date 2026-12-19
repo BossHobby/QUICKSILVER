@@ -1,6 +1,7 @@
 # pylint: disable=missing-docstring,redefined-outer-name,unspecified-encoding
 
 import os
+import sys
 import threading
 from importlib.metadata import PackageNotFoundError, version
 
@@ -104,9 +105,20 @@ env.Append(
 )
 
 
+# Boards reuse the objects of the MCU build they extend. Every other environment
+# keeps its own, so builds of different vehicles can run at the same time.
+object_env = env.GetProjectOption("custom_base_env", env["PIOENV"])
+
+# PlatformIO keeps one signature database for the whole project, which
+# simultaneous builds overwrite. Store it beside the objects it describes.
+env.SConsignFile(
+    os.path.join("$PROJECT_BUILD_DIR", object_env, ".sconsign%d%d" % sys.version_info[:2])
+)
+
+
 def rewrite_source(localenv, node):
     dst = node.get_path()
-    dst = dst.replace(localenv["PIOENV"], localenv["BOARD_MCU"])
+    dst = dst.replace(localenv["PIOENV"], object_env)
     dst = os.path.splitext(dst)[0]
     return localenv.Object(source=node, target=dst)
 
