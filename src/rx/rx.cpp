@@ -414,7 +414,9 @@ HOT_CODE void rx_process() {
   if (valid_frame)
     rx_apply_frame();
 
-  rx_update_aux_active(valid_frame);
+  // Aux mappings only change while disarmed; armed, only a new frame can change the result.
+  if (valid_frame || !flags.arm_state)
+    rx_update_aux_active(valid_frame);
 
   const uint32_t rx_filter_delta = (time_millis() - rx_filter_start);
   if (rx_filter_delta > RX_FITER_SAMPLE_TIME)
