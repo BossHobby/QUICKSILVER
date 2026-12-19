@@ -85,6 +85,11 @@ static constexpr uint8_t GPS_DEFAULT_RATE_HZ = 10;
 static constexpr uint32_t GPS_DETECT_LISTEN_MS = 1200;
 // NMEA 0183 caps a sentence at 82 characters, "$" and "\r\n" included.
 static constexpr uint8_t GPS_NMEA_MAX_LENGTH = 82;
+// Longest UBX payload taken, but for NAV-SAT: a corrupted length costs the
+// solutions that arrive within it.
+static constexpr uint16_t GPS_UBX_MAX_LENGTH = 256;
+// Satellites a NAV-SAT may list, across all constellations.
+static constexpr uint8_t GPS_NAV_SAT_MAX_SATS = 64;
 
 // Dynamic platform models: stationary for ground acquisition, airborne <4g armed.
 static constexpr uint8_t GPS_DYN_MODEL_STATIONARY = 2;
@@ -293,7 +298,7 @@ static struct {
   uint16_t length;
   uint8_t ck_a;
   uint8_t ck_b;
-  alignas(4) uint8_t payload[256];
+  alignas(4) uint8_t payload[sizeof(ubx_nav_sat_t) + GPS_NAV_SAT_MAX_SATS * sizeof(ubx_nav_sat_info_t)];
 } ubx = {};
 // NMEA sentence being checked; NMEA only identifies the receiver's baud rate.
 static struct {
@@ -813,7 +818,7 @@ static bool gps_parse_ubx(uint8_t data) {
     ubx.offset = 0;
     ubx.state = UBX_LENGTH;
     break;
-  case UBX_LENGTH:
+  case UBX_LENGTH: {
     gps_crc(&ubx.ck_a, &ubx.ck_b, data);
     if (ubx.offset++ == 0) {
       ubx.length = data;
@@ -821,11 +826,13 @@ static bool gps_parse_ubx(uint8_t data) {
     }
     ubx.length |= data << 8;
     ubx.offset = 0;
-    if (ubx.length > sizeof(ubx.payload))
+    const uint16_t max_length = ubx.class_id == UBX_NAV_SAT ? sizeof(ubx.payload) : GPS_UBX_MAX_LENGTH;
+    if (ubx.length > max_length)
       ubx.state = UBX_SYNC1;
     else
       ubx.state = ubx.length > 0 ? UBX_PAYLOAD : UBX_CHECKSUM;
     break;
+  }
   case UBX_PAYLOAD:
     gps_crc(&ubx.ck_a, &ubx.ck_b, data);
     ubx.payload[ubx.offset++] = data;

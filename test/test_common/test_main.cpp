@@ -328,6 +328,7 @@ extern void test_attitude_rth_weak_aligned_course_retains_confidence(void);
 extern void test_attitude_yaw_between_gps_samples_suppresses_correction(void);
 extern void test_gps_configuration_and_fix_validity(void);
 extern void test_gps_burst_resumes_partial_packet(void);
+extern void test_gps_nav_sat_counts_all_satellites(void);
 extern void test_gps_ground_and_airborne_configuration(void);
 extern void test_gps_satellite_and_fix_loss_remain_visible_armed(void);
 extern void test_gps_stamps_solutions_by_receiver_epoch(void);
@@ -664,6 +665,7 @@ int main(int argc, char **argv) {
   RUN_TEST(test_attitude_yaw_between_gps_samples_suppresses_correction);
   RUN_TEST(test_gps_configuration_and_fix_validity);
   RUN_TEST(test_gps_burst_resumes_partial_packet);
+  RUN_TEST(test_gps_nav_sat_counts_all_satellites);
   RUN_TEST(test_gps_ground_and_airborne_configuration);
   RUN_TEST(test_gps_satellite_and_fix_loss_remain_visible_armed);
   RUN_TEST(test_gps_stamps_solutions_by_receiver_epoch);

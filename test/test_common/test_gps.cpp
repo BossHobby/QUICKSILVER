@@ -11,7 +11,7 @@
 extern serial_port_t serial_gps;
 
 static void gps_test_queue_packet(uint8_t msg_class, uint8_t msg_id, const uint8_t *payload, uint16_t size) {
-  uint8_t packet[256 + 8] = {0xb5, 0x62, msg_class, msg_id, uint8_t(size), uint8_t(size >> 8)};
+  uint8_t packet[504 + 8] = {0xb5, 0x62, msg_class, msg_id, uint8_t(size), uint8_t(size >> 8)};
   memcpy(packet + 6, payload, size);
   uint8_t a = 0, b = 0;
   for (unsigned i = 2; i < 6u + size; i++) {
@@ -120,6 +120,32 @@ void test_gps_burst_resumes_partial_packet() {
   profile.serial.gps = SERIAL_PORT_INVALID;
   gps_init();
   flags.arm_state = false;
+}
+
+void test_gps_nav_sat_counts_all_satellites() {
+  static constexpr uint8_t SATS = 40;
+  gps_test_reset(0x000A0000U);
+  gps_status.state = GPS_RUNNING;
+  uint8_t payload[8 + SATS * 12] = {};
+  payload[4] = 1; // version
+  payload[5] = SATS;
+  for (uint8_t i = 0; i < SATS; i++) {
+    uint8_t *sat = payload + 8 + i * 12;
+    sat[0] = i < 25 ? 0 : 2; // GPS, Galileo
+    sat[2] = 35;
+    sat[8] = i < 10 ? 0x08 : 0; // used
+  }
+  gps_test_queue_packet(0x01, 0x35, payload, sizeof(payload));
+  for (uint8_t i = 0; i < 4; i++)
+    gps_task();
+  TEST_ASSERT_EQUAL_UINT8(SATS, gps_status.sats_in_view);
+  TEST_ASSERT_EQUAL_UINT8(25, gps_status.gps.sats_in_view);
+  TEST_ASSERT_EQUAL_UINT8(10, gps_status.gps.sats_used);
+  TEST_ASSERT_EQUAL_UINT8(15, gps_status.galileo.sats_in_view);
+  TEST_ASSERT_EQUAL_UINT8(35, gps_status.avg_cno);
+
+  profile.serial.gps = SERIAL_PORT_INVALID;
+  gps_init();
 }
 
 void test_gps_configuration_and_fix_validity() {
