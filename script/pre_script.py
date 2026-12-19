@@ -131,11 +131,23 @@ def touch(fname, times=None):
         os.utime(fname, times)
 
 
-def fetch_thread():
-    if os.environ.get("SKIP_TARGETS_CHECKOUT"):
-        print("Skipping targets checkout")
-        return
+def try_lock(lock_file):
+    # The OS releases the lock when the file closes or the process dies.
+    try:
+        if os.name == "nt":
+            import msvcrt
 
+            msvcrt.locking(lock_file.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(lock_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return False
+    return True
+
+
+def update_targets():
     target_remote = "https://github.com/BossHobby/Targets.git"
     target_dir = os.path.join(env["PROJECT_DIR"], "targets")
     pool_manager = urllib3.PoolManager(ca_certs=certifi.where())
@@ -162,6 +174,18 @@ def fetch_thread():
 
         if target_ref_before != target_ref_after:
             touch(os.path.join(env["PROJECT_DIR"], "platformio.ini"))
+
+
+def fetch_thread():
+    if os.environ.get("SKIP_TARGETS_CHECKOUT"):
+        print("Skipping targets checkout")
+        return
+
+    with open(env.subst("$PROJECT_WORKSPACE_DIR/targets.lock"), "w") as lock_file:
+        if not try_lock(lock_file):
+            print("Skipping targets checkout, another build is updating it")
+            return
+        update_targets()
 
 
 t = threading.Thread(target=fetch_thread)
