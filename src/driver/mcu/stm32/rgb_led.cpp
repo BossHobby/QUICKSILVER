@@ -161,7 +161,8 @@ void rgb_led_send() {
   LL_TIM_EnableCounter(tim->instance);
 }
 
-void rgb_dma_isr(const dma_device_t dev) {
+// Out of line: the DMA interrupt that calls it runs from fast RAM.
+__attribute__((noinline)) void rgb_dma_isr(const dma_device_t dev) {
   const dma_stream_def_t *dma = &dma_stream_defs[target.dma[dev].dma];
 
   dma_clear_flag_tc(dma);

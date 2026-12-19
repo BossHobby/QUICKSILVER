@@ -7,8 +7,17 @@
 
 #include "core/target.h"
 
+// Fast RAM always holds the Flight stack (FAST_STACK). Data (FAST_RAM) joins it
+// only with USE_FAST_DATA: G4 needs the room in its small CCM for code, and its
+// other SRAM has no wait states either.
 #ifdef USE_FAST_RAM
-#define FAST_RAM __attribute__((section(".fast_ram"), aligned(4)))
+#define FAST_STACK __attribute__((section(".fast_ram"), aligned(4)))
+#else
+#define FAST_STACK
+#endif
+
+#ifdef USE_FAST_DATA
+#define FAST_RAM FAST_STACK
 #else
 #define FAST_RAM
 #endif
@@ -24,15 +33,23 @@
 #define COLD_CODE __attribute__((cold, noinline))
 #endif
 
-// Code that runs every Flight pass. With USE_FAST_CODE (F7) it executes from
-// zero-wait ITCM RAM; elsewhere it is marked hot. F7 omits hot: GCC then
-// inlines far more into these functions, overflowing ITCM by about 7 KiB.
-// Code inlined into a caller outside it runs from the caller's section, so
-// tag the callers too. RP2350 runs all code except COLD_CODE from SRAM.
+// Code that runs every Flight pass. With USE_FAST_CODE it executes from
+// zero-wait RAM: ITCM on F7, CCM on G4. Code inlined into a caller outside it
+// runs from the caller's section, so tag the callers too. Work the loop only
+// does sometimes goes in an untagged noinline function instead.
+// RP2350 runs all code except COLD_CODE from SRAM.
 #ifdef USE_FAST_CODE
 #define HOT_CODE __attribute__((section(".fast_code")))
 #else
 #define HOT_CODE __attribute__((hot))
+#endif
+
+// HOT_CODE for the drivers and interrupts every Flight pass runs. Only G4 has
+// the fast RAM for them: they would overflow the 16 KiB ITCM on F7.
+#ifdef STM32G4
+#define HOT_DRIVER_CODE HOT_CODE
+#else
+#define HOT_DRIVER_CODE
 #endif
 
 #if defined(USE_DMA_RAM) || defined(STM32F7)

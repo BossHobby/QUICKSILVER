@@ -23,13 +23,6 @@ constexpr float GRAVITY = 9.80665f; // m/s^2
 #define LOG2_16BIT(v) (8 * ((v) > 255) + LOG2_8BIT((v) >> 8 * ((v) > 255)))
 #define LOG2_32BIT(v) (16 * ((v) > 65535L) + LOG2_16BIT((v) * 1L >> 16 * ((v) > 65535L)))
 
-#define SWAP(x, y)          \
-  {                         \
-    __typeof__(x) temp = x; \
-    x = y;                  \
-    y = temp;               \
-  }
-
 template <typename T, typename L, typename U>
 constexpr auto constrain(T val, L lower, U upper) {
   // Unary + preserves the C conditional operator's integer promotions.

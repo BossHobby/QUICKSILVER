@@ -24,7 +24,7 @@ volatile uint32_t systick_count = 0;
 volatile uint32_t micros_base = 0;
 
 // Run-time stats clock for the FreeRTOS kernel (FreeRTOSConfig.h).
-extern "C" uint32_t rtos_runtime_clock(void) {
+extern "C" HOT_CODE uint32_t rtos_runtime_clock(void) {
   return DWT->CYCCNT;
 }
 

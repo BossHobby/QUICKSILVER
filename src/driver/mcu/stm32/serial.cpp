@@ -372,7 +372,8 @@ void serial_hard_sync_rx(serial_port_t *serial) {
   serial_dma_sync_rx(serial);
 }
 
-void serial_dma_tx_isr(dma_stream_t stream) {
+// Out of line: the DMA interrupt that calls it runs from fast RAM.
+__attribute__((noinline)) void serial_dma_tx_isr(dma_stream_t stream) {
   if (stream <= DMA_STREAM_INVALID || stream >= DMA_STREAM_MAX) {
     return;
   }

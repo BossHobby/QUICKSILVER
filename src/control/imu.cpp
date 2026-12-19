@@ -197,7 +197,7 @@ static float gps_heading_gain() {
   return GPS_HEADING_KP * attitude_state.yaw_suppression * roll_suppression * speed_gain * pitch_gain;
 }
 
-static void gps_heading_update(float dt) {
+__attribute__((noinline)) static void gps_heading_update(float dt) {
   // Track yaw transients every loop, including between GPS packets.
   const float yaw_ratio = MIN(fabsf(state.gyro.yaw) * RADTODEG / 10.0f, 1.0f);
   const float yaw_factor = 1.0f - yaw_ratio * yaw_ratio;
@@ -417,23 +417,9 @@ static vec3_t imu_gravity_reference(vec3_t accel) {
   return accel - level_forward * (along / level_forward_length);
 }
 #else
-// The accelerometer measures gravity plus motion. Multirotor RTH drag
-// deceleration otherwise reads as tilt, so the level command holds a real
-// attitude offset. Remove the horizontal acceleration GPS measures, turned by
-// heading: only while navigation steers on a trusted heading clear of the
-// ground, and the receiver trusts its velocity, whose noise would otherwise
-// differentiate into false tilt. Leveling during CLIMB is a drag brake too.
-// Taking off and landing, the ground may hold the craft still.
-static vec3_t imu_gravity_reference(vec3_t accel) {
-  const bool steering = state.nav_state >= NAV_STATE_CLIMB && state.nav_state != NAV_STATE_ACQUIRE_HEADING &&
-                        state.nav_state != NAV_STATE_HEADING_FAILED && state.ground_effect == GROUND_EFFECT_NONE;
-  if (!steering || !flags.gps_valid || state.gps_speed_accuracy > GPS_ACCEL_MAX_SPEED_ACCURACY ||
-      state.heading_confidence < NAV_MIN_HEADING_CONFIDENCE)
-    return accel;
-  const float north = state.gps_accel.north;
-  const float east = state.gps_accel.east;
-  if (north == 0.0f && east == 0.0f)
-    return accel;
+// Removes the GPS acceleration, projected into the body axes. Out of line: it
+// only runs while navigation steers.
+__attribute__((noinline)) static vec3_t imu_remove_gps_accel(vec3_t accel, float north, float east) {
   const float heading = state.heading * DEGTORAD;
   const float cos_heading = fastcos(heading);
   const float sin_heading = fastsin(heading);
@@ -451,6 +437,26 @@ static vec3_t imu_gravity_reference(vec3_t accel) {
   const vec3_t forward_axis = level_forward * (1.0f / level_forward_length);
   const vec3_t left_axis = vec3_cross(up, forward_axis);
   return accel - (forward_axis * forward + left_axis * left);
+}
+
+// The accelerometer measures gravity plus motion. Multirotor RTH drag
+// deceleration otherwise reads as tilt, so the level command holds a real
+// attitude offset. Remove the horizontal acceleration GPS measures, turned by
+// heading: only while navigation steers on a trusted heading clear of the
+// ground, and the receiver trusts its velocity, whose noise would otherwise
+// differentiate into false tilt. Leveling during CLIMB is a drag brake too.
+// Taking off and landing, the ground may hold the craft still.
+static vec3_t imu_gravity_reference(vec3_t accel) {
+  const bool steering = state.nav_state >= NAV_STATE_CLIMB && state.nav_state != NAV_STATE_ACQUIRE_HEADING &&
+                        state.nav_state != NAV_STATE_HEADING_FAILED && state.ground_effect == GROUND_EFFECT_NONE;
+  if (!steering || !flags.gps_valid || state.gps_speed_accuracy > GPS_ACCEL_MAX_SPEED_ACCURACY ||
+      state.heading_confidence < NAV_MIN_HEADING_CONFIDENCE)
+    return accel;
+  const float north = state.gps_accel.north;
+  const float east = state.gps_accel.east;
+  if (north == 0.0f && east == 0.0f)
+    return accel;
+  return imu_remove_gps_accel(accel, north, east);
 }
 #endif
 

@@ -64,7 +64,7 @@ void servo_pwm_init(const gpio_pins_t *pins, uint16_t pwm_hz, const float *value
   }
 }
 
-void servo_pwm_write(const float *values) {
+HOT_DRIVER_CODE void servo_pwm_write(const float *values) {
   for (uint32_t i = 0; i < MOTOR_PIN_MAX; i++) {
     const resource_tag_t tag = servo_tags[i];
     if (servo_pins[i] == PIN_NONE || tag == 0) {

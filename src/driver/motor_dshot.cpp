@@ -32,20 +32,9 @@ static uint32_t dshot_active_mask() {
 
 static void dshot_make_packet(uint8_t number, uint16_t value, bool telemetry) {
   const uint16_t packet = (value << 1) | (telemetry ? 1 : 0);
-
-  uint16_t csum = 0;
-  uint16_t csum_data = packet;
-  for (uint8_t i = 0; i < 3; ++i) {
-    csum ^= csum_data; // xor data by nibbles
-    csum_data >>= 4;
-  }
-
-  if (profile.motor.dshot_telemetry) {
-    csum = ~csum;
-  }
-  csum &= 0xf;
-
-  dshot_packet[number] = (packet << 4) | csum;
+  // The checksum is the xor of the nibbles, inverted for bidirectional DShot.
+  const uint16_t csum = packet ^ (packet >> 4) ^ (packet >> 8) ^ (profile.motor.dshot_telemetry ? 0xf : 0);
+  dshot_packet[number] = (packet << 4) | (csum & 0xf);
 }
 
 static void dshot_make_packet_all(uint16_t value, bool telemetry) {
@@ -58,7 +47,7 @@ static void dshot_make_packet_all(uint16_t value, bool telemetry) {
 
 // Sends dshot_packet to the active outputs. dshot_packet is left intact;
 // every caller builds the packets for a frame before starting it.
-static void dshot_start() {
+HOT_DRIVER_CODE static void dshot_start() {
   dshot_send_frame(dshot_packet, dshot_active_mask());
 }
 
@@ -145,12 +134,9 @@ static uint16_t dshot_encode_motor_value(float value) {
   }
 #endif
 
-  if (value >= 0.0f) {
-    const float pwm = constrain(value, 0.0f, 1.0f);
-    return mapf(pwm, 0.0f, 1.0f, DSHOT_THROTTLE_MIN, DSHOT_THROTTLE_MAX);
-  }
-
-  return DSHOT_CMD_MOTOR_STOP;
+  if (value < 0.0f)
+    return DSHOT_CMD_MOTOR_STOP;
+  return DSHOT_THROTTLE_MIN + MIN(value, 1.0f) * (DSHOT_THROTTLE_MAX - DSHOT_THROTTLE_MIN);
 }
 
 void motor_dshot_init() {
@@ -167,6 +153,7 @@ void motor_dshot_write(float *values) {
   }
 
   const uint32_t active = dshot_active_mask();
+#pragma GCC unroll 1
   for (uint32_t i = 0; i < DSHOT_OUTPUT_MAX; i++) {
     if (active & (1U << i))
       dshot_make_packet(i, dshot_encode_motor_value(values[i]), false);

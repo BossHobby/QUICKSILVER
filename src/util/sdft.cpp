@@ -96,6 +96,7 @@ HOT_CODE bool sdft_push(sdft_t *sdft, float val) {
   return false;
 }
 
+// One axis advances one step per pass, so the few-peak loops stay rolled.
 HOT_CODE bool sdft_update(sdft_t *sdft) {
   if (sdft->sample_period_us <= 0.0f) {
     return false;
@@ -125,52 +126,46 @@ HOT_CODE bool sdft_update(sdft_t *sdft) {
     break;
 
   case SDFT_DETECT_PEAKS: {
-    for (uint32_t peak = 0; peak < SDFT_PEAKS; peak++) {
-      sdft->peak_values[peak] = 0;
-      sdft->peak_indices[peak] = 0;
-    }
-
+    // Bins arrive in frequency order, so dropping the smallest peak and
+    // appending keeps the highest ones sorted by frequency.
+    uint32_t count = 0;
     for (uint32_t i = bin_min_index; i <= bin_max_index; i++) {
-      if (sdft->magnitude[i] <= sdft->magnitude[i - 1] || sdft->magnitude[i] <= sdft->magnitude[i + 1]) {
+      const float value = sdft->magnitude[i];
+      if (value <= sdft->magnitude[i - 1] || value <= sdft->magnitude[i + 1]) {
         // neighbours are higher, not a peak
         continue;
       }
 
-      for (uint32_t peak = 0; peak < SDFT_PEAKS; peak++) {
-        if (sdft->magnitude[i] <= sdft->peak_values[peak]) {
-          continue;
+      if (count == SDFT_PEAKS) {
+        uint32_t smallest = 0;
+#pragma GCC unroll 1
+        for (uint32_t p = 1; p < SDFT_PEAKS; p++) {
+          if (sdft->peak_values[p] <= sdft->peak_values[smallest])
+            smallest = p;
         }
-
-        // push current value down
-        for (uint32_t p = SDFT_PEAKS - 1; p > peak; p--) {
-          sdft->peak_values[p] = sdft->peak_values[p - 1];
-          sdft->peak_indices[p] = sdft->peak_indices[p - 1];
+        if (value > sdft->peak_values[smallest]) {
+#pragma GCC unroll 1
+          for (uint32_t p = smallest; p < SDFT_PEAKS - 1; p++) {
+            sdft->peak_values[p] = sdft->peak_values[p + 1];
+            sdft->peak_indices[p] = sdft->peak_indices[p + 1];
+          }
+          count--;
         }
-
-        sdft->peak_values[peak] = sdft->magnitude[i];
-        sdft->peak_indices[peak] = i;
-        break;
+      }
+      if (count < SDFT_PEAKS) {
+        sdft->peak_values[count] = value;
+        sdft->peak_indices[count] = i;
+        count++;
       }
 
       // next entry cannot be a peak
       i++;
     }
 
-    // sort peaks in ascending order
-    for (uint32_t p = SDFT_PEAKS - 1; p > 0; p--) {
-      for (uint32_t i = 0; i < p; i++) {
-        if (sdft->peak_indices[i + 1] == 0) {
-          // ignore zero peaks
-          continue;
-        }
-        if (sdft->peak_indices[i] < sdft->peak_indices[i + 1]) {
-          // already sorted
-          continue;
-        }
-
-        SWAP(sdft->peak_indices[i], sdft->peak_indices[i + 1]);
-        SWAP(sdft->peak_values[i], sdft->peak_values[i + 1]);
-      }
+#pragma GCC unroll 1
+    for (; count < SDFT_PEAKS; count++) {
+      sdft->peak_values[count] = 0;
+      sdft->peak_indices[count] = 0;
     }
 
     sdft->state = SDFT_CALC_FREQ;
@@ -179,6 +174,7 @@ HOT_CODE bool sdft_update(sdft_t *sdft) {
 
   case SDFT_CALC_FREQ: {
     uint32_t peak_count = 0;
+#pragma GCC unroll 1
     for (uint32_t peak = 0; peak < SDFT_PEAKS; peak++) {
       if (sdft->peak_indices[peak] == 0) {
         continue;
@@ -194,6 +190,7 @@ HOT_CODE bool sdft_update(sdft_t *sdft) {
     sdft->noise_floor = MAX(0.0f, sdft->noise_floor) / noise_bins * 2.0f;
 
     const float tracking_step = TRACKING_OMEGA * sdft->update_samples * sdft->sample_period_us * 1e-6f;
+#pragma GCC unroll 1
     for (uint32_t peak = 0; peak < SDFT_PEAKS; peak++) {
       if (sdft->peak_indices[peak] == 0 || sdft->peak_values[peak] <= sdft->noise_floor) {
         continue;

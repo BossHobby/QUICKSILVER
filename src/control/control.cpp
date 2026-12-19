@@ -419,7 +419,7 @@ COLD_CODE static void failsafe_navigation_crash_disarm(uint32_t now_us) {
 }
 #endif
 
-void control_failsafe_update() {
+__attribute__((noinline)) void control_failsafe_update() {
   const uint32_t now_us = time_micros();
   // Receiver loss can change between navigation updates. A continuing
   // mission owns the loss before failsafe RTH can.
@@ -491,7 +491,7 @@ void control_request_disarm() {
   disarm_requested = true;
 }
 
-void control_update_arming() {
+__attribute__((noinline)) void control_update_arming() {
   static bool checked_prearm = false;
   static bool rx_ready_seen = false;
   static uint32_t arming_disabled_latch = ARMING_DISABLED_ARM_SWITCH;

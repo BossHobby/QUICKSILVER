@@ -93,7 +93,8 @@ static void motor_brushless_mixer_scale_calc(float throttle) {
   }
 }
 
-static void motor_brushed_mixer_scale_calc(float throttle) {
+// Out of line: brushless craft never run it.
+__attribute__((noinline)) static void motor_brushed_mixer_scale_calc(float throttle) {
   // throttle reduction
   float overthrottle = 0.0f;
 

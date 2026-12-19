@@ -11,7 +11,7 @@ constexpr float NOTCH_Q = 3.0f;
 // 1 / sqrtf(powf(2, 1.0f / order) - 1): keeps the cascade's -3 dB point at hz.
 static constexpr float ORDER_CORRECTION[FILTER_MAX_ORDER + 1] = {0.0f, 1.0f, 1.55377397403f, 1.9614591767f};
 
-HOT_CODE void filter_coeff_t::coeff(filter_type_t type, float cutoff_hz, float period_us) {
+__attribute__((noinline)) void filter_coeff_t::coeff(filter_type_t type, float cutoff_hz, float period_us) {
   // Profiles are external input; unknown types pass through as before.
   const uint8_t poles = type <= FILTER_MAX_ORDER ? type : FILTER_NONE;
   if (order == poles && hz == cutoff_hz && sample_period_us == period_us) {
@@ -41,18 +41,20 @@ __attribute__((always_inline)) static inline value_t filter_lp_step(filter_t<val
   return v;
 }
 
+// The steps stay out of line: inlined and unrolled into every caller they take
+// several times the space.
 template <>
-HOT_CODE float filter_t<float>::step(float v) {
+HOT_CODE __attribute__((noinline)) float filter_t<float>::step(float v) {
   return filter_lp_step(*this, v);
 }
 
 template <>
-HOT_CODE vec3_t filter_t<vec3_t>::step(vec3_t v) {
+HOT_CODE __attribute__((noinline)) vec3_t filter_t<vec3_t>::step(vec3_t v) {
   return filter_lp_step(*this, v);
 }
 
 template <>
-HOT_CODE vec4_t filter_t<vec4_t>::step(vec4_t v) {
+HOT_CODE __attribute__((noinline)) vec4_t filter_t<vec4_t>::step(vec4_t v) {
   return filter_lp_step(*this, v);
 }
 
@@ -61,7 +63,7 @@ void filter_biquad_notch_t::init(float cutoff_hz, float period_us) {
   coeff(cutoff_hz, period_us);
 }
 
-void filter_biquad_notch_t::coeff(float cutoff_hz, float period_us) {
+__attribute__((noinline)) void filter_biquad_notch_t::coeff(float cutoff_hz, float period_us) {
   if (hz == cutoff_hz && sample_period_us == period_us) {
     return;
   }
@@ -87,7 +89,7 @@ void filter_biquad_notch_t::coeff(float cutoff_hz, float period_us) {
   sample_period_us = period_us;
 }
 
-HOT_CODE float filter_biquad_notch_t::step(float in) {
+HOT_CODE __attribute__((noinline)) float filter_biquad_notch_t::step(float in) {
   if (hz < 0.1f) {
     return in;
   }

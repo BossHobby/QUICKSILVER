@@ -170,6 +170,7 @@ HOT_CODE void sixaxis_read() {
     // if we have a batch ready, start walking the sdft steps for a given axis
     if (current_axis < 3 && sdft_update(&gyro_sdft[current_axis])) {
       // once all sdft update steps are done, we update the filters and continue to the next axis
+#pragma GCC unroll 1
       for (uint32_t p = 0; p < SDFT_PEAKS; p++) {
         notch_filter[current_axis][p].coeff(gyro_sdft[current_axis].notch_hz[p], state.looptime_autodetect);
         blackbox_set_debug(BBOX_DEBUG_DYN_NOTCH, current_axis * SDFT_PEAKS + p, gyro_sdft[current_axis].notch_hz[p]);

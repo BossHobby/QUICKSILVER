@@ -76,7 +76,7 @@ env.AddPostAction(
             process_elf_action,
             "Injecting target config into $BUILD_DIR/${PROGNAME}.elf",
         ),
-        env.VerboseAction(fast_code_report_action, "Checking ITCM fast code usage"),
+        env.VerboseAction(fast_code_report_action, "Checking fast code usage"),
     ]
     + image_actions,
 )

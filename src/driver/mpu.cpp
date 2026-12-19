@@ -20,7 +20,7 @@ static void mpu_guard_region(uint32_t region, uintptr_t base) {
 }
 #endif
 
-#ifdef USE_FAST_CODE
+#if defined(USE_FAST_CODE) && defined(STM32F7)
 #ifdef USE_DMA_RAM
 #error "region 0 maps either DMA RAM or ITCM code"
 #endif
@@ -48,7 +48,7 @@ void mpu_init(const uint8_t *const *guards, uint32_t count) {
   // Normal, non-cacheable memory for the guard regions.
   ARM_MPU_SetMemAttr(MPU_GUARD_ATTR, ARM_MPU_ATTR(ARM_MPU_ATTR_NON_CACHEABLE, ARM_MPU_ATTR_NON_CACHEABLE));
 #endif
-#ifdef USE_FAST_CODE
+#if defined(USE_FAST_CODE) && defined(STM32F7)
   // memory_section_init() copied the code before main().
   mpu_itcm_region();
 #endif

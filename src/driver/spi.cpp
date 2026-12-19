@@ -70,7 +70,7 @@ void spi_txn_wait(spi_bus_device_t *bus) {
   }
 }
 
-bool spi_txn_continue_port(spi_ports_t port) {
+HOT_DRIVER_CODE bool spi_txn_continue_port(spi_ports_t port) {
   spi_device_t *dev = &spi_dev[port];
   spi_txn_t *txn = NULL;
 
@@ -101,7 +101,7 @@ bool spi_txn_continue_port(spi_ports_t port) {
   return true;
 }
 
-void spi_seg_submit_ex(spi_bus_device_t *bus, const spi_txn_opts_t opts) {
+HOT_DRIVER_CODE void spi_seg_submit_ex(spi_bus_device_t *bus, const spi_txn_opts_t opts) {
   spi_txn_t *txn = spi_txn_pop(bus);
   if (txn == NULL) {
     failloop(FAILLOOP_SPI);
@@ -164,7 +164,7 @@ void spi_seg_submit_dma_wait_ex(spi_bus_device_t *bus, const spi_txn_segment_t *
 }
 
 // Called from DMA or SPI completion interrupts.
-void spi_txn_finish(spi_ports_t port) {
+HOT_DRIVER_CODE void spi_txn_finish(spi_ports_t port) {
   spi_device_t *dev = &spi_dev[port];
 
   const uint32_t tail = (dev->txn_tail + 1) % SPI_TXN_QUEUE_SIZE;

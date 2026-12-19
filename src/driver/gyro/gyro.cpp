@@ -52,7 +52,7 @@ static void gyro_clock_reset(uint32_t period, bool mpu6000) {
   gyro_clock.mpu6000 = mpu6000;
 }
 
-static void gyro_clock_update(uint32_t sample) {
+HOT_DRIVER_CODE static void gyro_clock_update(uint32_t sample) {
   const uint32_t interval = sample - gyro_clock.timing.sample;
   const uint32_t nominal = gyro_clock.nominal_period;
   const bool missed_edge = interval > nominal * 3 / 2 && interval <= nominal * 5 / 2;
@@ -95,7 +95,7 @@ void gyro_test_clock_update(uint32_t sample) { gyro_clock_update(sample); }
 
 #ifndef STM32F4
 // Runs from the SPI completion interrupt after the received bytes are copied.
-static void gyro_spi_read_done(void *arg) {
+HOT_DRIVER_CODE static void gyro_spi_read_done(void *arg) {
   BaseType_t wake = pdFALSE;
   vTaskNotifyGiveIndexedFromISR(static_cast<TaskHandle_t>(arg), GYRO_NOTIFY_INDEX, &wake);
   portYIELD_FROM_ISR(wake);
@@ -107,7 +107,7 @@ static void gyro_spi_read_done(void *arg) {
 // workers can run meanwhile. F4 polls instead: SPI1 DMA there must wait for
 // DShot to release DMA2, stalling the read behind a frame.
 // Out of line: every driver's sample read shares it.
-__attribute__((noinline)) void gyro_spi_read_ex(const spi_txn_segment_t *segs, uint32_t count) {
+HOT_DRIVER_CODE __attribute__((noinline)) void gyro_spi_read_ex(const spi_txn_segment_t *segs, uint32_t count) {
 #ifndef STM32F4
   if (spi_port_has_dma(gyro_bus.port)) {
     spi_seg_submit_ex(&gyro_bus, {

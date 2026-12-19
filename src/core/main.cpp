@@ -67,6 +67,10 @@ static uint32_t gyro_nominal_period;
 // Timer IRQ owns the queued reload and fractional timer-tick remainder.
 static uint32_t flight_reload_ticks;
 static uint32_t flight_timer_remainder;
+// CPU load window.
+static bool load_window_started;
+static uint32_t load_window_start_cycles;
+static uint32_t load_window_start_idle;
 
 extern "C" __attribute__((__used__)) void
 memory_section_init() {
@@ -75,8 +79,8 @@ memory_section_init() {
   extern uint8_t _fast_code_end;
   extern uint8_t _fast_code_data;
   memcpy(&_fast_code_start, &_fast_code_data, (size_t)(&_fast_code_end - &_fast_code_start));
-  // ITCM is not behind the instruction cache; only the copy must complete
-  // before the first fetch from it.
+  // Neither ITCM nor CCM is behind an instruction cache; only the copy must
+  // complete before the first fetch from it.
   __DSB();
   __ISB();
 #endif
@@ -133,6 +137,15 @@ COLD_CODE static void flight_reduce_rate() {
   control_filter_update(false);
 }
 
+// Every 200 passes: kept out of the loop and its fast RAM.
+__attribute__((noinline)) static void flight_check_rate() {
+  const bool overloaded = runtime_sum / 200.0f > state.looptime_autodetect + 5.0f;
+  runtime_sum = 0;
+  runtime_samples = 0;
+  if (overloaded && state.looptime_autodetect < 500.0f)
+    flight_reduce_rate();
+}
+
 static void flight_update_rate(uint32_t runtime_us) {
   if (skip_loop_sample.exchange(false)) {
     runtime_sum = 0;
@@ -149,26 +162,15 @@ static void flight_update_rate(uint32_t runtime_us) {
   runtime_sum += runtime_us;
   if (++runtime_samples < 200)
     return;
-  const bool overloaded = runtime_sum / 200.0f > state.looptime_autodetect + 5.0f;
-  runtime_sum = 0;
-  runtime_samples = 0;
-  if (overloaded && state.looptime_autodetect < 500.0f)
-    flight_reduce_rate();
+  flight_check_rate();
 }
 
 // Publishes system load (0-100 percent) into state.cpu_load from the idle
 // task's run-time share over a fixed window. Time spent in ISRs is charged
 // to whichever task was interrupted. Runs without a scheduler during unit
 // tests, so both entry points are guarded.
-static void flight_update_load() {
-  static bool window_started;
-  static uint32_t window_start_cycles;
-  static uint32_t window_start_idle;
-
-  const uint32_t clock = rtos_runtime_clock();
-  if (window_started && clock - window_start_cycles < US_TO_CYCLES(50000))
-    return;
-
+// Every 50 ms: kept out of the loop and its fast RAM.
+__attribute__((noinline)) static void flight_publish_load(uint32_t clock) {
   if (xTaskGetSchedulerState() == taskSCHEDULER_NOT_STARTED)
     return;
   const TaskHandle_t idle_handle = xTaskGetIdleTaskHandle();
@@ -176,18 +178,24 @@ static void flight_update_load() {
     return;
 
   const uint32_t idle_cycles = ulTaskGetRunTimeCounter(idle_handle);
-  if (!window_started) {
-    window_started = true;
-    window_start_cycles = clock;
-    window_start_idle = idle_cycles;
+  if (!load_window_started) {
+    load_window_started = true;
+    load_window_start_cycles = clock;
+    load_window_start_idle = idle_cycles;
     return;
   }
-  const uint32_t clock_delta = clock - window_start_cycles;
+  const uint32_t clock_delta = clock - load_window_start_cycles;
   // The idle counter and this clock are sampled at different instants.
-  const uint32_t idle_delta = MIN(idle_cycles - window_start_idle, clock_delta);
-  window_start_cycles = clock;
-  window_start_idle = idle_cycles;
+  const uint32_t idle_delta = MIN(idle_cycles - load_window_start_idle, clock_delta);
+  load_window_start_cycles = clock;
+  load_window_start_idle = idle_cycles;
   state.cpu_load = 100 - (uint32_t)(((uint64_t)idle_delta * 100) / clock_delta);
+}
+
+static void flight_update_load() {
+  const uint32_t clock = rtos_runtime_clock();
+  if (!load_window_started || clock - load_window_start_cycles >= US_TO_CYCLES(50000))
+    flight_publish_load(clock);
 }
 
 static void flight_time_add(uint32_t *ms, uint32_t *remainder, uint32_t cycles) {
@@ -259,7 +267,7 @@ uint32_t flight_test_timer_reload(uint32_t event, uint32_t active_ticks) {
 }
 #endif
 
-bool flight_timer_irq_handler() {
+HOT_DRIVER_CODE bool flight_timer_irq_handler() {
   if (flight_timer == TIMER_INVALID || !timer_up_pending(flight_timer))
     return false;
 
@@ -360,30 +368,35 @@ COLD_CODE static void flight_init() {
   timer_up_start(flight_timer);
 }
 
-HOT_CODE void flight_thread(void *) {
+// Separate from flight_thread(): GCC treats everything behind the COLD_CODE call
+// to flight_init() as unlikely and would optimize the whole loop for size.
+HOT_CODE __attribute__((hot, noinline)) static void flight_pass() {
+  const uint32_t elapsed_cycles = time_cycles() - last_loop_cycles;
+  ulTaskNotifyTake(pdTRUE, portMAX_DELAY); // Coalesce overruns; never replay old cycles.
+
+  // Ground workers can finish live edits before the next Flight pass can
+  // arm. Armed Flight never locks; OSD then only renders telemetry.
+  mutex_guard_t configuration(profile_mutex, !flags.arm_state);
+
+  flight_update_loop(elapsed_cycles);
+  simulator_update();
+  sixaxis_read();
+  imu_calc();
+  rx_process();
+  control();
+  blackbox_capture();
+  nav_update();
+
+  // Apply masks after control resolves arming, before releasing configuration
+  // ownership: a ground worker must never be suspended holding its mutex.
+  threads_update();
+}
+
+void flight_thread(void *) {
   flight_init();
 
-  while (1) {
-    const uint32_t elapsed_cycles = time_cycles() - last_loop_cycles;
-    ulTaskNotifyTake(pdTRUE, portMAX_DELAY); // Coalesce overruns; never replay old cycles.
-
-    // Ground workers can finish live edits before the next Flight pass can
-    // arm. Armed Flight never locks; OSD then only renders telemetry.
-    mutex_guard_t configuration(profile_mutex, !flags.arm_state);
-
-    flight_update_loop(elapsed_cycles);
-    simulator_update();
-    sixaxis_read();
-    imu_calc();
-    rx_process();
-    control();
-    blackbox_capture();
-    nav_update();
-
-    // Apply masks after control resolves arming, before releasing configuration
-    // ownership: a ground worker must never be suspended holding its mutex.
-    threads_update();
-  }
+  while (1)
+    flight_pass();
 }
 
 #ifndef PIO_UNIT_TESTING

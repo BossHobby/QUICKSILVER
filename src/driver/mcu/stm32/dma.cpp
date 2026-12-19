@@ -85,7 +85,7 @@ extern void spi_dma_isr(const dma_device_t);
 extern void rgb_dma_isr(const dma_device_t);
 extern void serial_dma_tx_isr(dma_stream_t stream);
 
-static void handle_dma_stream_isr(const dma_stream_t stream) {
+HOT_DRIVER_CODE static void handle_dma_stream_isr(const dma_stream_t stream) {
   const dma_device_t dev = dma_stream_map[stream];
 
   switch (dev) {

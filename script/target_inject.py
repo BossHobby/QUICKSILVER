@@ -40,7 +40,7 @@ def process_elf(target_yaml: str, target_elf: str):
 
 
 def fast_code_report_action(source, target, env):
-    # ITCM overflow is a link error; report the margin before it is reached.
+    # Overflow is a link error; report the margin before it is reached.
     with open(env.subst("$BUILD_DIR/${PROGNAME}.elf"), "rb") as f:
         symtab = ELFFile(f).get_section_by_name(".symtab")
         if symtab is None:
@@ -54,7 +54,7 @@ def fast_code_report_action(source, target, env):
 
     used = symbols["_fast_code_end"] - symbols["_fast_code_start"]
     free = symbols["_fast_code_limit"] - symbols["_fast_code_end"]
-    print(f"ITCM fast code: {used} B used, {free} B free")
+    print(f"Fast code: {used} B used, {free} B free")
 
 
 def process_elf_action(source, target, env):

@@ -121,25 +121,21 @@ void pid_init() {
 static inline vec3_t pid_compute_iterm_windup_vec(const vec3_t *pid_output) {
   vec3_t windup = {.roll = 1.0f, .pitch = 1.0f, .yaw = 1.0f};
 
+#pragma GCC unroll 1
   for (uint8_t x = 0; x < PID_SIZE; x++) {
-    if ((pid_output->axis[x] >= out_limit.axis[x]) && (state.error.axis[x] > 0)) {
+    const float output = pid_output->axis[x];
+    const float error = state.error.axis[x];
+    if ((output >= out_limit.axis[x] && error > 0) || (output <= -out_limit.axis[x] && error < 0)) {
       windup.axis[x] = 0.0f;
-    } else if ((pid_output->axis[x] <= -out_limit.axis[x]) && (state.error.axis[x] < 0)) {
-      windup.axis[x] = 0.0f;
+      continue;
     }
 #ifdef ITERM_RELAX
-    else {
-      if (x < 2) {
-        const float hpf_setpoint = fabsf(state.setpoint.axis[x] - relax_filter[x].step(state.setpoint.axis[x]));
-        windup.axis[x] = MAX(1.0f - hpf_setpoint / RELAX_FACTOR, 0.0f);
-      }
-#ifdef ITERM_RELAX_YAW
-      else {
-        const float hpf_setpoint = fabsf(state.setpoint.axis[x] - relax_filter[x].step(state.setpoint.axis[x]));
-        windup.axis[x] = MAX(1.0f - hpf_setpoint / RELAX_FACTOR_YAW, 0.0f);
-      }
+#ifndef ITERM_RELAX_YAW
+    if (x == 2)
+      continue;
 #endif
-    }
+    const float hpf_setpoint = fabsf(state.setpoint.axis[x] - relax_filter[x].step(state.setpoint.axis[x]));
+    windup.axis[x] = MAX(1.0f - hpf_setpoint / (x < 2 ? RELAX_FACTOR : RELAX_FACTOR_YAW), 0.0f);
 #endif
   }
 

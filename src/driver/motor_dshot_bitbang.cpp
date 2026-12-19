@@ -137,6 +137,8 @@ static inline void dshot_write_symbols(uint32_t *symbol, uint32_t packet, const 
     symbol[offset] = shared ? symbol[offset] | mask : mask;
   };
   packet <<= 16;
+  // Rolled: unrolling made it slower and larger on G4.
+#pragma GCC unroll 1
   for (uint32_t i = 0; i < DSHOT_DMA_SYMBOLS; i += 4) {
     write(0, 0);
     write(3, 1);
@@ -150,9 +152,10 @@ static inline void dshot_write_symbols(uint32_t *symbol, uint32_t packet, const 
 // The previous frame has ended. Start the next one before decoding the
 // replies to it: a frame and its replies take most of a Flight pass, so the
 // decoding has to overlap them.
-void dshot_send_frame(const uint16_t *packets, uint32_t active) {
+HOT_DRIVER_CODE void dshot_send_frame(const uint16_t *packets, uint32_t active) {
   // The first output on a port overwrites the last frame, the others merge.
   uint32_t written = 0;
+#pragma GCC unroll 1
   for (uint32_t motor = 0; motor < DSHOT_OUTPUT_MAX; motor++) {
     if (!(active & (1U << motor)))
       continue;

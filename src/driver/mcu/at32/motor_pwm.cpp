@@ -66,7 +66,8 @@ void motor_pwm_init() {
   }
 }
 
-void motor_pwm_write(float *values) {
+// Out of line: brushless craft never run it.
+__attribute__((noinline)) void motor_pwm_write(float *values) {
   for (uint32_t i = 0; i < MOTOR_PIN_MAX; i++) {
     const resource_tag_t tag = timer_tags[i];
     if (tag == 0) {

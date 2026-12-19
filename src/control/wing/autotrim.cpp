@@ -116,7 +116,8 @@ static void wing_autotrim_apply() {
   wing_save_request(WING_SAVE_AUTOTRIM);
 }
 
-void wing_update_autotrim(wing_mode_t mode) {
+// Out of line: idle for most of a flight, so it stays out of the loop and its fast RAM.
+__attribute__((noinline)) void wing_update_autotrim(wing_mode_t mode) {
   if (!rx_aux_on(AUX_AUTOTRIM)) {
     wing_cancel_autotrim();
     // A switch already on at arming must be cycled, so the pilot chooses

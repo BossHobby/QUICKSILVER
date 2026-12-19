@@ -20,7 +20,7 @@ MEMORY
   FLASH (rx)        : ORIGIN = 0x08000000, LENGTH = 48K
   FLASH_CONFIG (r)  : ORIGIN = 0x0800C000, LENGTH = 16K
   FLASH_CODE   (rx) : ORIGIN = 0x08010000, LENGTH = 448K
-  FAST_RAM (rw)     : ORIGIN = 0x10000000, LENGTH = 32K
+  FAST_RAM (rwx)    : ORIGIN = 0x10000000, LENGTH = 32K
   RAM (xrw)         : ORIGIN = 0x20000000, LENGTH = 96K
 }
 
@@ -41,6 +41,42 @@ SECTIONS
     KEEP(*(.isr_vector)) /* Startup code */
     . = ALIGN(4);
   } >FLASH
+
+  _fast_ram_data = LOADADDR(.fast_ram);
+
+  .fast_ram :
+  {
+    . = ALIGN(4);
+    _fast_ram_start = .;       /* create a global symbol at fast_ram start */
+    *(.fast_ram)
+    *(.fast_ram*)
+
+    . = ALIGN(4);
+    _fast_ram_end = .;       /* create a global symbol at fast_ram end */
+  } >FAST_RAM AT> FLASH
+
+  /* Flight loop code, marked HOT_CODE, and the kernel functions every pass
+     uses execute from zero-wait CCM SRAM behind the Flight stack. Placed
+     before .text, which would claim the kernel functions otherwise.
+     Only FreeRTOS functions belong in this list: LTO merges the firmware's own
+     into plain .text, so name patterns never match them; tag those instead.
+     memory_section_init() copies it from FLASH_CODE before main(). */
+  .fast_code :
+  {
+    . = ALIGN(4);
+    _fast_code_start = .;
+    *(.fast_code)
+    *(.fast_code*)
+    *(.text.PendSV_Handler .text.vTaskSwitchContext .text.vTaskSwitchContext.*)
+    *(.text.vPortEnterCritical .text.vPortExitCritical .text.vPortValidateInterruptPriority)
+    *(.text.ulTaskGenericNotifyTake .text.vTaskGenericNotifyGiveFromISR)
+    *(.text.prvAddCurrentTaskToDelayedList .text.xTaskGetSchedulerState .text.uxListRemove)
+    *(.text.xTaskResumeAll .text.vListInsert)
+    . = ALIGN(4);
+    _fast_code_end = .;
+  } >FAST_RAM AT> FLASH_CODE
+  _fast_code_data = LOADADDR(.fast_code);
+  _fast_code_limit = ORIGIN(FAST_RAM) + LENGTH(FAST_RAM) - _Min_Stack_Size;
 
   /* The program code and other data goes into FLASH */
   .text :
@@ -110,19 +146,6 @@ SECTIONS
     . = ALIGN(4);
     _edata = .;        /* define a global symbol at data end */
   } >RAM AT> FLASH
-
-  _fast_ram_data = LOADADDR(.fast_ram);
-
-  .fast_ram :
-  {
-    . = ALIGN(4);
-    _fast_ram_start = .;       /* create a global symbol at fast_ram start */
-    *(.fast_ram)
-    *(.fast_ram*)
-    
-    . = ALIGN(4);
-    _fast_ram_end = .;       /* create a global symbol at fast_ram end */
-  } >FAST_RAM AT> FLASH
 
   /* Uninitialized data section */
   . = ALIGN(4);

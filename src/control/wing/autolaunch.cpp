@@ -176,7 +176,8 @@ void wing_launch_reset_pids_if_needed() {
   }
 }
 
-float wing_autolaunch_throttle() {
+// Out of line: idle for most of a flight, so it stays out of the loop and its fast RAM.
+__attribute__((noinline)) float wing_autolaunch_throttle() {
   if (!flags.arm_state) {
     wing_launch_disarmed();
     return state.throttle;

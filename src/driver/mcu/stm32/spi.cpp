@@ -165,7 +165,7 @@ static void spi_dma_init_tx(spi_ports_t port) {
   LL_DMA_EnableIT_TE(dma->port, dma->stream_index);
 }
 
-void spi_reconfigure(spi_bus_device_t *bus) {
+HOT_DRIVER_CODE void spi_reconfigure(spi_bus_device_t *bus) {
   spi_device_t *config = &spi_dev[bus->port];
   const spi_port_def_t *port = &spi_port_defs[bus->port];
 
@@ -205,7 +205,7 @@ void spi_reconfigure(spi_bus_device_t *bus) {
   }
 }
 
-void spi_dma_transfer_begin(spi_ports_t port, uint8_t *buffer, uint32_t length, bool has_rx) {
+HOT_DRIVER_CODE void spi_dma_transfer_begin(spi_ports_t port, uint8_t *buffer, uint32_t length, bool has_rx) {
 #if defined(STM32H7)
   while (LL_SPI_IsActiveFlag_RXP(spi_port_defs[port].channel))
     LL_SPI_ReceiveData8(spi_port_defs[port].channel);
@@ -386,7 +386,7 @@ void spi_seg_submit_wait_ex(spi_bus_device_t *bus, const spi_txn_segment_t *segs
   spi_dev[port].dma_done = true;
 }
 
-static void txn_finish(spi_ports_t port) {
+HOT_DRIVER_CODE static void txn_finish(spi_ports_t port) {
 #if defined(STM32H7)
   while (LL_SPI_IsActiveFlag_RXP(spi_port_defs[port].channel))
     LL_SPI_ReceiveData8(spi_port_defs[port].channel);
@@ -403,7 +403,7 @@ static void txn_finish(spi_ports_t port) {
   spi_txn_finish(port);
 }
 
-static void handle_dma_rx_isr(spi_ports_t port) {
+HOT_DRIVER_CODE static void handle_dma_rx_isr(spi_ports_t port) {
   const spi_port_def_t *def = &spi_port_defs[port];
   const dma_stream_def_t *dma = &dma_stream_defs[target.dma[def->dma_rx].dma];
   // A bus error means the stream cannot reach its buffer; the flag would
@@ -423,7 +423,7 @@ static void handle_dma_rx_isr(spi_ports_t port) {
     txn_finish(port);
 }
 
-static void handle_dma_tx_isr(spi_ports_t port) {
+HOT_DRIVER_CODE static void handle_dma_tx_isr(spi_ports_t port) {
   const spi_port_def_t *def = &spi_port_defs[port];
   const dma_stream_def_t *dma = &dma_stream_defs[target.dma[def->dma_tx].dma];
   // A bus error means the stream cannot reach its buffer; the flag would
@@ -486,7 +486,7 @@ extern "C" void SPI4_IRQHandler() { handle_spi_isr(SPI_PORT4); }
 #endif
 #endif
 
-void spi_dma_isr(const dma_device_t dev) {
+HOT_DRIVER_CODE void spi_dma_isr(const dma_device_t dev) {
   switch (dev) {
   case DMA_DEVICE_SPI1_RX:
     handle_dma_rx_isr(SPI_PORT1);

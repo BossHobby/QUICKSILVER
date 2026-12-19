@@ -135,14 +135,16 @@ static float control_pilot_throttle(void) {
   if (flags.controls_override) {
     return state.rx_filtered.throttle;
   }
-  if (!rx_aux_on(AUX_IDLE_UP)) {
-    if (state.rx_filtered.throttle < 0.05f) {
+  const bool idle_up = rx_aux_on(AUX_IDLE_UP);
+  float stick = state.rx_filtered.throttle;
+  if (!idle_up) {
+    if (stick < 0.05f) {
       return 0.0f;
     }
-    const float linear = (state.rx_filtered.throttle - 0.05f) * (1.0f / 0.95f);
-    return input_throttle_calc(constrain(linear, 0.0f, 1.0f));
+    stick = constrain((stick - 0.05f) * (1.0f / 0.95f), 0.0f, 1.0f);
   }
-  return (float)IDLE_THR + input_throttle_calc(state.rx_filtered.throttle) * (1.0f - (float)IDLE_THR);
+  const float curve = input_throttle_calc(stick);
+  return idle_up ? (float)IDLE_THR + curve * (1.0f - (float)IDLE_THR) : curve;
 }
 
 static float control_throttle_input(void) {

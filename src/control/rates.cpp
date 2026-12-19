@@ -39,52 +39,33 @@ vec3_t input_stick_vector(float rx_input[]) {
   return input_angle_vector(rx_input[0] * max_angle, rx_input[1] * max_angle);
 }
 
-static vec3_t input_get_expo() {
-  vec3_t angle_expo = {0};
-  vec3_t acro_expo = {0};
-
-  switch (profile_current_rates()->mode) {
+static vec3_t input_get_expo(const rate_t &rates) {
+  uint32_t acro = 0;
+  uint32_t angle = 0;
+  switch (rates.mode) {
   case RATE_MODE_SILVERWARE:
-    acro_expo = profile_current_rates()->rate[SILVERWARE_ACRO_EXPO];
-    angle_expo = profile_current_rates()->rate[SILVERWARE_ANGLE_EXPO];
+    acro = SILVERWARE_ACRO_EXPO;
+    angle = SILVERWARE_ANGLE_EXPO;
     break;
   case RATE_MODE_BETAFLIGHT:
-    acro_expo = profile_current_rates()->rate[BETAFLIGHT_EXPO];
-    angle_expo = profile_current_rates()->rate[BETAFLIGHT_EXPO];
+    acro = angle = BETAFLIGHT_EXPO;
     break;
   case RATE_MODE_ACTUAL:
-    acro_expo = profile_current_rates()->rate[ACTUAL_EXPO];
-    angle_expo = profile_current_rates()->rate[ACTUAL_EXPO];
+    acro = angle = ACTUAL_EXPO;
     break;
   }
 
-  vec3_t expo;
-#ifdef VEHICLE_WING
-  if (rx_aux_on(AUX_LEVELMODE)) {
-    expo = angle_expo;
-  } else {
-    expo = acro_expo;
-  }
-#else
-  if (rx_aux_on(AUX_LEVELMODE)) {
-    if (rx_aux_on(AUX_RACEMODE) && !rx_aux_on(AUX_HORIZON)) {
-      expo.roll = angle_expo.roll;
-      expo.pitch = acro_expo.pitch;
-      expo.yaw = angle_expo.yaw;
-    } else if (rx_aux_on(AUX_HORIZON)) {
-      expo.roll = acro_expo.roll;
-      expo.pitch = acro_expo.pitch;
-      expo.yaw = angle_expo.yaw;
-    } else {
-      expo.roll = angle_expo.roll;
-      expo.pitch = angle_expo.pitch;
-      expo.yaw = angle_expo.yaw;
-    }
-  } else {
-    expo.roll = acro_expo.roll;
-    expo.pitch = acro_expo.pitch;
-    expo.yaw = acro_expo.yaw;
-  }
+  if (!rx_aux_on(AUX_LEVELMODE))
+    return rates.rate[acro];
+
+  vec3_t expo = rates.rate[angle];
+#ifndef VEHICLE_WING
+  // Horizon flies roll and pitch at acro rates, race mode only pitch.
+  const bool horizon = rx_aux_on(AUX_HORIZON);
+  if (horizon)
+    expo.roll = rates.rate[acro].roll;
+  if (horizon || rx_aux_on(AUX_RACEMODE))
+    expo.pitch = rates.rate[acro].pitch;
 #endif
   return expo;
 }
@@ -139,28 +120,27 @@ float input_rate_max(uint32_t axis) {
   return 1.0f * DEGTORAD;
 }
 
-vec3_t input_rates_calc() {
-  vec3_t rates = {};
-  vec3_t expo = input_get_expo();
-
-  switch (profile_current_rates()->mode) {
+static float calc_rates(const rate_modes_t mode, const uint32_t axis, float rc, float expo) {
+  switch (mode) {
   case RATE_MODE_SILVERWARE:
-    rates.roll = calc_sw_rates(0, state.rx_filtered.roll, expo.roll);
-    rates.pitch = calc_sw_rates(1, state.rx_filtered.pitch, expo.pitch);
-    rates.yaw = calc_sw_rates(2, state.rx_filtered.yaw, expo.yaw);
-    break;
+    return calc_sw_rates(axis, rc, expo);
   case RATE_MODE_BETAFLIGHT:
-    rates.roll = calc_bf_rates(0, state.rx_filtered.roll, expo.roll);
-    rates.pitch = calc_bf_rates(1, state.rx_filtered.pitch, expo.pitch);
-    rates.yaw = calc_bf_rates(2, state.rx_filtered.yaw, expo.yaw);
-    break;
+    return calc_bf_rates(axis, rc, expo);
   case RATE_MODE_ACTUAL:
-    rates.roll = calc_actual_rates(0, state.rx_filtered.roll, expo.roll);
-    rates.pitch = calc_actual_rates(1, state.rx_filtered.pitch, expo.pitch);
-    rates.yaw = calc_actual_rates(2, state.rx_filtered.yaw, expo.yaw);
-    break;
+    return calc_actual_rates(axis, rc, expo);
   }
+  return 0.0f;
+}
 
+vec3_t input_rates_calc() {
+  const rate_t &current = *profile_current_rates();
+  const vec3_t expo = input_get_expo(current);
+
+  vec3_t rates;
+#pragma GCC unroll 1
+  for (uint32_t axis = 0; axis < 3; axis++) {
+    rates.axis[axis] = calc_rates(current.mode, axis, state.rx_filtered.axis[axis], expo.axis[axis]);
+  }
   return rates;
 }
 

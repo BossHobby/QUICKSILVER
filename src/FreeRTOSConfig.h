@@ -8,7 +8,8 @@
 #define configTICK_RATE_HZ 1000
 #define configMAX_PRIORITIES 3
 // Bare idle has no local stack or FP context; allow for the saved integer
-// context, alignment and overflow guard (128 bytes on Cortex-M).
+// context and alignment (128 bytes on Cortex-M). Every other stack has an MPU
+// guard, so the kernel does not check for overflows.
 // Recheck if idle hooks or task deletion cleanup are enabled.
 #define configMINIMAL_STACK_SIZE 32
 #define configMAX_TASK_NAME_LEN 12
@@ -27,7 +28,6 @@
 #define INCLUDE_vTaskSuspend 1
 #define INCLUDE_eTaskGetState 1
 #define configUSE_TIMERS 0
-#define configCHECK_FOR_STACK_OVERFLOW 2
 #define configUSE_IDLE_HOOK 0
 #ifdef SIMULATOR
 #define configUSE_TICK_HOOK 1

@@ -138,7 +138,7 @@ static float rx_apply_deadband(float val) {
 #endif
 }
 
-static void rx_update_aux_active(bool update_channels) {
+HOT_CODE static void rx_update_aux_active(bool update_channels) {
   uint32_t active = state.aux_active;
 
   for (uint32_t i = 0; i < AUX_FUNCTION_MAX; i++) {
@@ -375,6 +375,25 @@ TickType_t rx_update() {
   return rx_service_deadline();
 }
 
+// Runs once per received frame, not every pass: kept out of the loop and its fast RAM.
+__attribute__((noinline)) static void rx_apply_frame() {
+  flags.rx_ready = 1;
+  rx_apply_stick_scale();
+  rx_update_roles();
+
+  state.rx.roll = rx_apply_deadband(state.rx.roll);
+  state.rx.pitch = rx_apply_deadband(state.rx.pitch);
+  state.rx.yaw = rx_apply_deadband(state.rx.yaw);
+}
+
+// Once per sample window, not every pass.
+__attribute__((noinline)) static void rx_update_filter_rate(uint32_t rx_filter_delta) {
+  const float sample_hz = (float)rx_filter_counter.exchange(0) / ((float)rx_filter_delta / 1000.0f);
+
+  state.rx_filter_hz = rintf(sample_hz * 0.45f);
+  rx_filter_start = time_millis();
+}
+
 HOT_CODE void rx_process() {
 #ifndef SIMULATOR
   // Signal-loss detection stays in Flight even when the IO worker is delayed.
@@ -392,25 +411,14 @@ HOT_CODE void rx_process() {
   taskEXIT_CRITICAL();
 
   const bool valid_frame = have_frame && !flags.failsafe_signal_lost;
-  if (valid_frame) {
-    flags.rx_ready = 1;
-    rx_apply_stick_scale();
-    rx_update_roles();
-
-    state.rx.roll = rx_apply_deadband(state.rx.roll);
-    state.rx.pitch = rx_apply_deadband(state.rx.pitch);
-    state.rx.yaw = rx_apply_deadband(state.rx.yaw);
-  }
+  if (valid_frame)
+    rx_apply_frame();
 
   rx_update_aux_active(valid_frame);
 
   const uint32_t rx_filter_delta = (time_millis() - rx_filter_start);
-  if (rx_filter_delta > RX_FITER_SAMPLE_TIME) {
-    const float sample_hz = (float)rx_filter_counter.exchange(0) / ((float)rx_filter_delta / 1000.0f);
-
-    state.rx_filter_hz = rintf(sample_hz * 0.45f);
-    rx_filter_start = time_millis();
-  }
+  if (rx_filter_delta > RX_FITER_SAMPLE_TIME)
+    rx_update_filter_rate(rx_filter_delta);
 
   rx_apply_smoothing();
 }

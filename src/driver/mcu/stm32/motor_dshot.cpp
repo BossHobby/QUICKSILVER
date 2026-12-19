@@ -108,7 +108,7 @@ void dshot_init_gpio_port(dshot_gpio_port_t *port) {
   LL_TIM_EnableCounter(tim->instance);
 }
 
-void dshot_dma_setup_output(uint32_t index) {
+HOT_DRIVER_CODE void dshot_dma_setup_output(uint32_t index) {
   const dshot_gpio_port_t *port = &dshot_gpio_ports[index];
   const dma_stream_def_t *dma = port->dma;
 
@@ -141,7 +141,7 @@ HOT_CODE void dshot_port_set_input(uint32_t index) {
   }
 }
 
-void dshot_dma_setup_input(uint32_t index) {
+HOT_DRIVER_CODE void dshot_dma_setup_input(uint32_t index) {
   const dshot_gpio_port_t *port = &dshot_gpio_ports[index];
   const dma_stream_def_t *dma = port->dma;
 
@@ -160,7 +160,7 @@ void dshot_dma_setup_input(uint32_t index) {
   port->tim->DIER |= port->tim_dier_mask;
 }
 
-void dshot_dma_isr(const dma_device_t dev) {
+HOT_DRIVER_CODE void dshot_dma_isr(const dma_device_t dev) {
   const dshot_gpio_port_t *port = dshot_gpio_for_device(dev);
   const dma_stream_def_t *dma = port->dma;
 

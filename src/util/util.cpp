@@ -18,7 +18,8 @@ float mapf(float x, float in_min, float in_max, float out_min, float out_max) {
   return ((x - in_min) * (out_max - out_min)) / (in_max - in_min) + out_min;
 }
 
-float fastsin(float x) {
+// Kept out of line: inlining this into every caller bloats the Flight loop.
+HOT_CODE __attribute__((noinline)) float fastsin(float x) {
   const int32_t xint = x;
 
   if (xint < -32 || xint > 32)
@@ -74,7 +75,7 @@ int ipow(int base, int exp) {
   return result;
 }
 
-float atan2approx_rad(float y, float x) {
+HOT_CODE float atan2approx_rad(float y, float x) {
   if (y == 0.0f) return x < 0.0f ? copysignf(M_PI_F, y) : y;
   if (x == 0.0f) return copysignf(M_PI_F * 0.5f, y);
 
