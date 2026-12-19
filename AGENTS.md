@@ -102,7 +102,7 @@ Environment names include the vehicle prefix. Current `platformio.ini` and gener
 ## Native tests and drivers
 
 - Tests use Unity. Vehicle test environments inherit their simulators and matching controller sources. Shared mocks live under `test/`; suites are `test_common`, `test_pid`, `test_navigation` (multi), `test_rover` and `test_wing`.
-- PlatformIO discovers suites by the `test_` directory prefix; environment names use hyphens. Common settings live in `[native-test]`. Tests use Unity's entry point; simulators run the firmware entry point. Reuse `test/mock_helpers.h/.cpp` and `test/mock_outputs.h/.cpp`.
+- PlatformIO discovers suites by the `test_` directory prefix; environment names use hyphens. Common settings live in `[native-test]`. Tests use Unity's entry point; simulators run the firmware entry point. Reuse `test/mock_helpers.h/.cpp` and `test/mock_outputs.h/.cpp`. A suite that writes flash or Blackbox storage wraps its run in `test_storage_open()`/`test_storage_close()` to stay out of the repository directory.
 - Add `test_*` functions to the appropriate `.cpp` suite, declare them in its `test_main.cpp`, and register with `RUN_TEST()`. Reset shared state, avoid duplicate suite setup/teardown, and use floating-point tolerances.
 - `src/config/feature.h` is authoritative. Native builds enable SPI, serial, ADC, GPS, servos, serial RX and Blackbox; do not assume `SIMULATOR` disables all hardware features or wrap tests in redundant feature guards.
 - Keep native headers minimal with `#pragma once`; avoid `system.h` and circular platform dependencies. Define common driver globals once in common code and reference them from native implementations. Native-only bookkeeping stays private.

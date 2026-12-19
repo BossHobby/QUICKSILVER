@@ -1,8 +1,7 @@
+#include "mock_helpers.h"
 #include "mock_outputs.h"
 #include <math.h>
 #include <stdio.h>
-#include <stdlib.h>
-#include <unistd.h>
 #include <unity.h>
 
 #include "control/control.h"
@@ -1156,11 +1155,7 @@ static void test_wind_rejects_degraded_gps_and_survives_steep_pitch() {
 }
 
 int main() {
-  // Native flash writes stay in a private directory, away from simulator data.
-  char original_dir[4096];
-  char flash_dir[] = "/tmp/quicksilver-wing-test-XXXXXX";
-  if (!getcwd(original_dir, sizeof(original_dir)) || !mkdtemp(flash_dir) || chdir(flash_dir) != 0)
-    return 1;
+  if (!test_storage_open()) return 1;
   UNITY_BEGIN();
   RUN_TEST(test_pwm_throttle_range_and_limit);
   RUN_TEST(test_pwm_motor_stops_but_disarmed_surfaces_work);
@@ -1210,8 +1205,6 @@ int main() {
   run_wing_safety_tests();
   run_wing_navigation_tests();
   const int result = UNITY_END();
-  unlink("flash.bin");
-  chdir(original_dir);
-  rmdir(flash_dir);
+  test_storage_close();
   return result;
 }

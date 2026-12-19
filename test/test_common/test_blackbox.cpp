@@ -1295,9 +1295,6 @@ void test_blackbox_completion_bursts_share_cpu() {
 }
 
 static void test_blackbox_simulator_full_storage_sleeps_body() {
-  char directory[] = "/tmp/qs-blackbox-full-XXXXXX";
-  TEST_ASSERT_NOT_NULL(mkdtemp(directory));
-  TEST_ASSERT_EQUAL_INT(0, chdir(directory));
   auto &device = blackbox_device_simulator;
   ring_buffer_clear(&blackbox_encode_buffer);
   device.init();

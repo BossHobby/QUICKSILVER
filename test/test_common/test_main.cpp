@@ -355,6 +355,7 @@ void tearDown(void) {
 
 // Main test runner
 int main(int argc, char **argv) {
+  if (!test_storage_open()) return 1;
   UNITY_BEGIN();
   RUN_TEST(test_rx_serial_protocol_selects_port_configuration);
   RUN_TEST(test_rx_serial_autodetect_selects_protocol_in_profile);
@@ -696,5 +697,7 @@ int main(int argc, char **argv) {
   RUN_TEST(test_bmp280_raw_reference_sample_returns_pascals);
   RUN_TEST(test_bmp280_discards_unused_sample_nibbles);
   RUN_TEST(test_bmp388_raw_reference_sample_retains_cubic_correction);
-  return UNITY_END();
+  const int result = UNITY_END();
+  test_storage_close();
+  return result;
 }

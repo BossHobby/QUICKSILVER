@@ -1,7 +1,5 @@
 #include <math.h>
-#include <stdlib.h>
 #include <string.h>
-#include <unistd.h>
 #include <unity.h>
 
 #include "control/mission.h"
@@ -282,11 +280,7 @@ static quic_flag mission_test_command(quic_mission_command cmd, const mission_t 
 }
 
 void test_mission_upload_persists_and_rejects_invalid_routes(void) {
-  char original_dir[4096];
-  char directory[] = "/tmp/qs-mission-XXXXXX";
-  TEST_ASSERT_NOT_NULL(getcwd(original_dir, sizeof(original_dir)));
-  TEST_ASSERT_NOT_NULL(mkdtemp(directory));
-  TEST_ASSERT_EQUAL_INT(0, chdir(directory));
+  fmc_erase();
   profile_mutex_init();
   mission = {};
 
@@ -320,10 +314,6 @@ void test_mission_upload_persists_and_rejects_invalid_routes(void) {
   TEST_ASSERT_EQUAL_UINT8(0, mission_test_reply_mission.count);
   flash_load();
   TEST_ASSERT_EQUAL_UINT8(0, mission.count);
-
-  unlink("flash.bin");
-  TEST_ASSERT_EQUAL_INT(0, chdir(original_dir));
-  rmdir(directory);
 }
 
 // The ground station computes the same CRC from the values it sends.
@@ -413,11 +403,7 @@ static mission_t mission_flash(void) {
 }
 
 void test_mission_link_replaces_the_route_and_saves_it_on_the_ground(void) {
-  char original_dir[4096];
-  char directory[] = "/tmp/qs-mission-XXXXXX";
-  TEST_ASSERT_NOT_NULL(getcwd(original_dir, sizeof(original_dir)));
-  TEST_ASSERT_NOT_NULL(mkdtemp(directory));
-  TEST_ASSERT_EQUAL_INT(0, chdir(directory));
+  fmc_erase();
   const auto saved_gps = profile.serial.gps;
   profile.serial.gps = SERIAL_PORT_INVALID;
   memset(&state, 0, sizeof(state));
@@ -556,10 +542,6 @@ void test_mission_link_replaces_the_route_and_saves_it_on_the_ground(void) {
   const mission_t stored = mission_flash();
   TEST_ASSERT_EQUAL_UINT8(2, stored.count);
   TEST_ASSERT_EQUAL_HEX16(mission_crc(&shorter), mission_crc(&stored));
-
-  unlink("flash.bin");
-  TEST_ASSERT_EQUAL_INT(0, chdir(original_dir));
-  rmdir(directory);
   profile.serial.gps = saved_gps;
   memset(&state, 0, sizeof(state));
   memset(&flags, 0, sizeof(flags));
