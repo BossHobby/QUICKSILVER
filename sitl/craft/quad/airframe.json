@@ -1,0 +1,18 @@
+{
+  "format": "quicksilver-airframe",
+  "version": 1,
+  "vehicle": "multi",
+  "description": "A generic 0.6 kg X quad, not measured on any craft.",
+  "parameters": {
+    "mass": 0.6,
+    "max_thrust": 6,
+    "arm": 0.1,
+    "inertia_roll": 0.0025,
+    "inertia_pitch": 0.0025,
+    "inertia_yaw": 0.0045,
+    "reaction_torque": 0.015,
+    "rotational_damping": 0.002,
+    "drag": 0.3,
+    "motor_lag": 0.025
+  }
+}

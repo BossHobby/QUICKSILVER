@@ -194,6 +194,9 @@ static bool usb_read_byte(uint8_t *data, bool fault_mode) {
 #pragma GCC diagnostic ignored "-Wdouble-promotion"
 // This function will be where all usb send/receive coms live
 void usb_configurator(bool fault_mode) {
+#ifdef SIMULATOR
+  usb_drv_update(); // A websocket has no interrupts to report connections.
+#endif
   if (!flags.usb_active) {
     motor_test.active = 0;
     return;

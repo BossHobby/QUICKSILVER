@@ -12,6 +12,9 @@ extern ring_buffer_t usb_tx_buffer;
 extern ring_buffer_t usb_rx_buffer;
 
 void usb_init();
+#ifdef SIMULATOR
+void usb_drv_update();
+#endif
 uint32_t usb_serial_read(uint8_t *data, uint32_t len);
 void usb_serial_write(uint8_t *data, uint32_t len);
 void usb_serial_printf(const char *fmt, ...);

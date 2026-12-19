@@ -1,0 +1,19 @@
+{
+  "format": "quicksilver-scenario",
+  "version": 1,
+  "description": "Loses the radio link after the climb-out: returns and circles home by itself.",
+  "craft": "../craft/wing",
+  "steps": [
+    { "set": { "autolaunch": true, "level": true } },
+    { "wait": 5, "expect": { "gyro_uncalibrated": 0 } },
+    { "set": { "hold_pitch": 12 }, "wait": 3 },
+    { "set": { "arm": true }, "wait": 0.5, "expect": { "armed": 1 } },
+    { "set": { "throttle": 0.5 }, "wait": 2.5 },
+    { "throw": { "up": 0.6, "forward": 3, "duration_ms": 300 }, "wait": 1.5, "expect": { "lowest": { "min": 1.7 }, "nose_down": { "max": 15 } } },
+    { "wait": 25, "expect": { "height": { "min": 15 } } },
+    { "set": { "wind_east": 5, "rx": false }, "wait": 5, "expect": { "failsafe": 1, "armed": 1 } },
+    { "until": { "distance": { "max": 250 } }, "timeout": 90 },
+    { "wait": 60 },
+    { "mark": true, "wait": 60, "expect": { "armed": 1, "distance": { "min": 75, "max": 125 }, "bank": { "max": 55 }, "lowest": { "min": 15 } } }
+  ]
+}

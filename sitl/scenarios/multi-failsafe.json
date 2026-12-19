@@ -1,0 +1,17 @@
+{
+  "format": "quicksilver-scenario",
+  "version": 1,
+  "description": "Loses the radio link away from home: returns by itself and keeps flying there.",
+  "craft": "../craft/quad",
+  "steps": [
+    { "set": { "level": true }, "wait": 5, "expect": { "gyro_uncalibrated": 0 } },
+    { "set": { "arm": true }, "wait": 0.5, "expect": { "armed": 1 } },
+    { "set": { "climb_to": 10 }, "wait": 4 },
+    { "set": { "pitch": 0.4 }, "wait": 12 },
+    { "set": { "pitch": 0 }, "wait": 3 },
+    { "expect": { "distance": { "min": 40 } } },
+    { "set": { "rx": false, "wind_north": 3, "wind_east": 2, "gust": 1 }, "mark": true, "wait": 5, "expect": { "failsafe": 1, "armed": 1 } },
+    { "until": { "distance": { "max": 5 } }, "timeout": 90 },
+    { "mark": true, "wait": 20, "expect": { "armed": 1, "lowest": { "min": 6 }, "wander": { "max": 8 } } }
+  ]
+}

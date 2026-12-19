@@ -2,7 +2,10 @@
 
 #include <time.h>
 
+#include <atomic>
+
 #include "core/project.h"
+#include "util/util.h"
 
 // Run-time stats clock for the FreeRTOS kernel (FreeRTOSConfig.h). Uses the
 // real monotonic clock even under PIO_UNIT_TESTING, where time_cycles() may
@@ -20,69 +23,72 @@ extern "C" uint32_t rtos_runtime_clock(void) {
   return rtos_monotonic_clock();
 }
 
-void time_init() {
-}
+// Tests and scenarios set the time. After time_init(), every tick adds what has passed on
+// the computer since the last, up to a limit: when the process stalls, the
+// simulated world stalls with it instead of tripping the loop time fault.
+static constexpr uint32_t LIVE_TICK_MAX_US = 5000;
 
-#ifdef PIO_UNIT_TESTING
+static std::atomic<uint32_t> current_us;
+static std::atomic<bool> live;
+static bool polling;
 
-static uint32_t test_time_us = 0;
-
-void time_test_reset(void) {
-  test_time_us = 0;
-}
-
-void time_test_set_us(uint32_t time_us) {
-  test_time_us = time_us;
-}
-
-void time_test_advance_us(uint32_t delta_us) {
-  test_time_us += delta_us;
-}
-
-uint32_t time_cycles() {
-  return US_TO_CYCLES(test_time_us);
-}
-
-uint32_t time_micros() {
-  return test_time_us;
-}
-
-uint32_t time_millis() {
-  return test_time_us / 1000U;
-}
-
-#else
-
-uint32_t time_cycles() {
-  struct timespec ts;
-  clock_gettime(CLOCK_MONOTONIC, &ts);
-  return 500000000UL * (uint64_t)(ts.tv_sec) + (uint64_t)(ts.tv_nsec) / 2UL;
-}
-
-uint32_t time_micros() {
+static uint32_t host_micros() {
   struct timespec ts;
   clock_gettime(CLOCK_MONOTONIC, &ts);
   return 1000000UL * (uint64_t)(ts.tv_sec) + (uint64_t)(ts.tv_nsec) / 1000UL;
 }
 
-uint32_t time_millis() {
-  struct timespec ts;
-  clock_gettime(CLOCK_MONOTONIC, &ts);
-  return 1000UL * (uint64_t)(ts.tv_sec) + (uint64_t)(ts.tv_nsec) / 1000000UL;
+void time_test_reset(void) {
+  current_us = 0;
 }
 
-#endif
+void time_test_set_us(uint32_t time_us) {
+  current_us = time_us;
+}
+
+void time_test_advance_us(uint32_t delta_us) {
+  current_us += delta_us;
+}
+
+void time_sitl_polling(bool enabled) {
+  polling = enabled;
+}
+
+void time_init() {
+  live = true;
+}
+
+void time_native_tick() {
+  static uint32_t last = host_micros();
+  if (!live)
+    return;
+  const uint32_t now = host_micros();
+  current_us += MIN(now - last, LIVE_TICK_MAX_US);
+  last = now;
+}
+
+uint32_t time_cycles() {
+  return US_TO_CYCLES(time_micros());
+}
+
+uint32_t time_micros() {
+  if (polling)
+    current_us++;
+  return current_us;
+}
+
+uint32_t time_millis() {
+  return current_us / 1000U;
+}
 
 void time_delay_us(uint32_t us) {
-#ifdef PIO_UNIT_TESTING
-  time_test_advance_us(us);
-#else
-  volatile uint32_t delay = US_TO_CYCLES(us);
-  volatile uint32_t start = time_cycles();
-  while (time_cycles() - start < delay) {
-    __NOP();
+  if (!live) {
+    time_test_advance_us(us);
+    return;
   }
-#endif
+  const uint32_t start = current_us;
+  while (current_us - start < us)
+    __NOP();
 }
 
 void time_delay_ms(uint32_t ms) {

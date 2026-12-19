@@ -8,6 +8,12 @@
 #define USE_GPS
 #define USE_SERVO
 
+// The simulated craft and its gyro, which tests replace with their own and
+// rovers have no model for.
+#if defined(SIMULATOR) && !defined(PIO_UNIT_TESTING) && !defined(VEHICLE_ROVER)
+#define USE_SIM
+#endif
+
 #ifndef SIMULATOR
 #define USE_GYRO
 #define USE_BARO

@@ -2,12 +2,15 @@
 
 #include "driver/osd/osd.h"
 
-// Fixed by the shared memory layout the simulator viewer reads.
 static constexpr uint8_t SIMULATOR_OSD_COLS = 50;
 static constexpr uint8_t SIMULATOR_OSD_ROWS = 18;
 
-void simulator_init();
+// Moves the simulated craft up to the present at the start of a Flight pass.
+// Set before the scheduler starts; without it nothing feeds the sensors.
+extern void (*simulator_step)();
 void simulator_update();
+// Restarts the simulated board. Without it a reset does nothing.
+extern void (*simulator_reset)();
 
 bool simulator_rx_check();
 

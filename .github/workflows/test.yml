@@ -46,7 +46,7 @@ jobs:
       run: pio lib install
 
     - name: Build simulator
-      run: pio run -e ${{ matrix.vehicle }}-simulator
+      run: pio run -e ${{ matrix.vehicle }}-sitl
 
     - name: Run tests
       run: pio test -e ${{ matrix.vehicle }}-test
@@ -57,3 +57,29 @@ jobs:
       with:
         name: test-results-${{ matrix.vehicle }}
         path: .pio/build/${{ matrix.vehicle }}-test/test/
+
+  scenarios:
+    runs-on: ubuntu-24.04
+    env:
+      SKIP_TARGETS_CHECKOUT: "1"
+
+    steps:
+    - uses: actions/checkout@v7
+      with:
+        submodules: true
+
+    - name: Set up Python
+      uses: actions/setup-python@v7
+      with:
+        python-version: '3.12'
+
+    - name: Install PlatformIO
+      run: |
+        python -m pip install --upgrade pip
+        pip install --upgrade platformio cbor2 pyyaml
+
+    - name: Build simulators
+      run: pio run -e multi-sitl -e wing-sitl
+
+    - name: Fly scenarios
+      run: python script/sitl.py

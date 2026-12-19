@@ -64,6 +64,9 @@ void failloop(failloop_t val) {
 
     state.failloop = val;
 
+#ifdef SIMULATOR
+    usb_drv_update(); // A websocket has no interrupts to report connections.
+#endif
     if (flags.usb_active) {
       usb_configurator(true); // No task can release a mutex in fault mode.
     }

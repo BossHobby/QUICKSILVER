@@ -1,0 +1,16 @@
+{
+  "format": "quicksilver-scenario",
+  "version": 1,
+  "description": "A 9 deg/s roll gyro bias left by boot calibration is learned while the wing lies level before launch.",
+  "craft": "../craft/wing",
+  "steps": [
+    { "set": { "autolaunch": true, "level": true } },
+    { "boot": true },
+    { "set": { "gyro_bias_roll": 9 }, "wait": 15 },
+    { "set": { "hold_pitch": 12 }, "wait": 3 },
+    { "set": { "arm": true }, "wait": 0.5, "expect": { "armed": 1 } },
+    { "set": { "throttle": 0.5 }, "wait": 2.5 },
+    { "throw": { "up": 0.6, "forward": 3, "duration_ms": 300 }, "wait": 20, "expect": { "roll_error": { "min": -10, "max": 10 }, "height": { "min": 15 } } },
+    { "set": { "rth": true }, "mark": true, "wait": 40, "expect": { "lowest": { "min": 15 }, "bank": { "max": 70 } } }
+  ]
+}

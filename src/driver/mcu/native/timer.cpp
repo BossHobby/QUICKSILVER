@@ -50,6 +50,7 @@ bool timer_up_pending(timer_index_t tim) {
 }
 
 extern "C" void vApplicationTickHook() {
+  time_native_tick();
   // Native expirations are tick-granular. Coalesce elapsed periods like an
   // MCU update flag instead of replaying a backlog of simulated interrupts.
   for (auto &timer : timers) {

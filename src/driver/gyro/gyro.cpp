@@ -468,7 +468,7 @@ void gyro_calibrate() {
     break;
   }
 }
-#else
+#elif !defined(USE_SIM)
 float gyro_update_period() {
   return 250.0f;
 }

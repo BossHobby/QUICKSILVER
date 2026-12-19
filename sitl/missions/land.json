@@ -1,0 +1,11 @@
+{
+  "format": "quicksilver-mission",
+  "version": 1,
+  "end_action": 0,
+  "waypoints": [
+    { "lat": 47, "lon": 8, "alt": 15, "speed": 0, "type": 2 },
+    { "lat": 47.0008, "lon": 8, "alt": 15, "speed": 0, "type": 1 },
+    { "lat": 47.0008, "lon": 8.0012, "alt": 20, "speed": 0, "type": 0 },
+    { "lat": 47, "lon": 8, "alt": 15, "speed": 0, "type": 3 }
+  ]
+}

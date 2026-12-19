@@ -56,6 +56,7 @@ uint32_t usb_serial_read(uint8_t *data, uint32_t len) {
   if (data == NULL || len == 0) {
     return 0;
   }
+  usb_drv_update();
   return ring_buffer_read_multi(&usb_rx_buffer, data, len);
 }
 

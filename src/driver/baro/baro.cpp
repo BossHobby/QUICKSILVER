@@ -147,7 +147,7 @@ TickType_t baro_update() {
 #endif
 }
 
-#ifdef PIO_UNIT_TESTING
+#ifdef SIMULATOR
 void baro_test_sample(float altitude, uint32_t timestamp_ms) {
   baro_publish_sample(altitude, timestamp_ms);
 }

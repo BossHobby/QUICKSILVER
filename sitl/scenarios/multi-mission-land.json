@@ -1,0 +1,16 @@
+{
+  "format": "quicksilver-scenario",
+  "version": 1,
+  "description": "Takes off by itself, flies the route and lands, disarming on the ground.",
+  "craft": "../craft/quad",
+  "mission": "../missions/land.json",
+  "steps": [
+    { "set": { "level": true }, "wait": 5, "expect": { "gyro_uncalibrated": 0 } },
+    { "set": { "arm": true }, "wait": 1, "expect": { "armed": 1 } },
+    { "set": { "mission": true }, "wait": 1, "expect": { "height": { "max": 0.1 } } },
+    { "set": { "throttle": 0.5 }, "until": { "height": { "min": 10 } }, "timeout": 30 },
+    { "set": { "wind_north": 3, "wind_east": 2, "gust": 1 }, "until": { "waypoint": { "min": 3 } }, "timeout": 120 },
+    { "until": { "armed": { "max": 0 } }, "timeout": 120 },
+    { "expect": { "height": { "max": 0.3 }, "distance": { "max": 5 } } }
+  ]
+}

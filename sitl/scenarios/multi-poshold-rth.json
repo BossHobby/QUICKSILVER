@@ -1,0 +1,15 @@
+{
+  "format": "quicksilver-scenario",
+  "version": 1,
+  "description": "Takes off, holds position in gusty wind, then returns.",
+  "craft": "../craft/quad",
+  "steps": [
+    { "set": { "level": true }, "wait": 5, "expect": { "gyro_uncalibrated": 0 } },
+    { "set": { "arm": true }, "wait": 0.5, "expect": { "armed": 1 } },
+    { "set": { "climb_to": 10 }, "wait": 4 },
+    { "set": { "pitch": 0.4 }, "wait": 12 },
+    { "set": { "pitch": 0, "poshold": true, "wind_north": 3, "wind_east": 2, "gust": 1 }, "wait": 10 },
+    { "mark": true, "wait": 20, "expect": { "bank": { "max": 25 }, "lowest": { "min": 6 }, "wander": { "max": 5 } } },
+    { "set": { "poshold": false, "rth": true }, "until": { "distance": { "max": 5 } }, "timeout": 90 }
+  ]
+}

@@ -44,7 +44,7 @@ static constexpr uint8_t CAL_FAILED_BLINKS = 10;
 #define GYRO_RANGE (1.f / (65536.f / 4000.f))
 #define ACCEL_RANGE (1.f / 2048.0f)
 
-#ifdef USE_GYRO
+#if defined(USE_GYRO) || defined(USE_SIM)
 
 static float gyrocal[3];
 // Supported orientations are 45 degree yaw steps plus an optional 180 degree roll flip,

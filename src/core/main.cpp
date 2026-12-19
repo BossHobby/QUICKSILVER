@@ -99,7 +99,7 @@ memory_section_init() {
 }
 
 static void flight_timing_init() {
-#ifdef USE_GYRO
+#if defined(USE_GYRO) || defined(USE_SIM)
   float target = gyro_update_period();
 #else
   float target = LOOPTIME_MAX;
@@ -322,7 +322,6 @@ COLD_CODE static void flight_init() {
 
   target_init();
   pinio_init();
-  simulator_init();
 
   rgb_led_init();
   motor_init();
@@ -405,7 +404,7 @@ void flight_thread(void *) {
     flight_pass();
 }
 
-#ifndef PIO_UNIT_TESTING
+#if !defined(PIO_UNIT_TESTING) && !defined(USE_SIM)
 __attribute__((__used__)) int main() {
   gpio_ports_init();
   interrupt_init();

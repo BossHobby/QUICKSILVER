@@ -20,16 +20,13 @@
 #include "io/gps.h"
 #include "mock_helpers.h"
 #include "rx/rx.h"
+#include "sim/craft.h"
+#include "sim/sensors.h"
 #include "util/filter.h"
 
-// Deterministic control integration model (SI units): a 0.6 kg X quad with
-// 0.10 m arm projections and diagonal inertia {0.0025, 0.0025, 0.0045} kg m^2.
-// Motor command follows a 25 ms first-order speed response; thrust is 6*speed^2
-// N per rotor, reaction torque is +/-0.015*thrust Nm. Euler's rigid-body
-// equation includes omega x I*omega and 0.002 Nm/(rad/s) rotational damping.
-// Translation uses gravity, rotated thrust and 0.3/s linear airspeed drag.
-// Integrate at 1 ms with semi-implicit Euler and a normalized quaternion.
-// The physical heading starts at 35 degrees; the estimator must discover it.
+// Deterministic control integration test of the simulated quad (sim/craft.h),
+// integrated at 1 ms. Its physical heading starts at 35 degrees; the estimator
+// must discover it.
 //
 // Flight runs sixaxis_read/imu_calc/rx_process/control/blackbox_capture/nav_update
 // in production order. Native sixaxis_read is a no-op: feed gyro (rad/s), its
@@ -55,161 +52,35 @@ extern void simulator_rx_test_frame(const uint16_t *channels);
 extern void baro_test_sample(float altitude, uint32_t timestamp_ms);
 
 namespace {
-static constexpr double DT = 0.001;
+static constexpr double DT = SIM_DT;
 static constexpr double MASS = 0.6;
-static constexpr double MAX_THRUST = 6.0; // N per motor at unit speed
-static constexpr double ARM = 0.10;      // X and Y arm projections, meters
-static constexpr double INERTIA[3] = {0.0025, 0.0025, 0.0045};
+static constexpr double MAX_THRUST = 6;
+// A generic quad, the airframe of sitl/craft/quad.
+static constexpr multirotor_airframe_t QUAD = {
+    .mass = MASS,
+    .max_thrust = MAX_THRUST,
+    .arm = 0.1,
+    .inertia_roll = 0.0025,
+    .inertia_pitch = 0.0025,
+    .inertia_yaw = 0.0045,
+    .reaction_torque = 0.015,
+    .rotational_damping = 0.002,
+    .drag = 0.3,
+    .motor_lag = 0.025,
+};
 static constexpr unsigned HISTORY_SIZE = 512;
 
-// Independent physical truth: body forward/right/down, earth north/east/down.
-// Do not use firmware quaternion/vector helpers to generate the sensor oracle.
-struct plant_t {
-  double position[3] = {};
-  double velocity[3] = {};
-  double acceleration[3] = {};
-  double omega[3] = {};
-  double speed[4] = {};
-  double q[4] = {cos(35.0 * M_PI / 360), 0, 0, sin(35.0 * M_PI / 360)};
-  double rotation[3][3] = {};
-  double wind[3] = {};
-  double ground_tilt = 0; // radians the ground rolls a resting vehicle
-  double accel_scale = 1; // accelerometer reading per true specific force
-
-  void rotate() {
-    const double w = q[0], x = q[1], y = q[2], z = q[3];
-    rotation[0][0] = 1 - 2 * (y * y + z * z);
-    rotation[0][1] = 2 * (x * y - w * z);
-    rotation[0][2] = 2 * (x * z + w * y);
-    rotation[1][0] = 2 * (x * y + w * z);
-    rotation[1][1] = 1 - 2 * (x * x + z * z);
-    rotation[1][2] = 2 * (y * z - w * x);
-    rotation[2][0] = 2 * (x * z - w * y);
-    rotation[2][1] = 2 * (y * z + w * x);
-    rotation[2][2] = 1 - 2 * (x * x + y * y);
-  }
-
-  // A slope rolls a resting vehicle onto it, keeping its heading.
-  void rest_on_slope() {
-    const double yaw = atan2(2 * (q[0] * q[3] + q[1] * q[2]), 1 - 2 * (q[2] * q[2] + q[3] * q[3]));
-    const double cy = cos(yaw / 2), sy = sin(yaw / 2), cr = cos(ground_tilt / 2), sr = sin(ground_tilt / 2);
-    q[0] = cy * cr;
-    q[1] = cy * sr;
-    q[2] = sy * sr;
-    q[3] = sy * cr;
-    rotate();
-  }
-
-  void step(const float motors[4]) {
-    double thrust[4];
-    for (unsigned i = 0; i < 4; i++) {
-      const double command = motors[i] == MOTOR_OFF ? 0 : double(motors[i]);
-      speed[i] += (1 - exp(-DT / 0.025)) * (command - speed[i]);
-      thrust[i] = MAX_THRUST * speed[i] * speed[i];
-    }
-    // Physical positions BL, FL, BR, FR; alternating reaction torque signs.
-    const double torque[3] = {
-        ARM * (thrust[0] + thrust[1] - thrust[2] - thrust[3]),
-        ARM * (-thrust[0] + thrust[1] - thrust[2] + thrust[3]),
-        0.015 * (thrust[0] - thrust[1] - thrust[2] + thrust[3]),
-    };
-    double derivative[3];
-    for (unsigned i = 0; i < 3; i++) {
-      const unsigned j = (i + 1) % 3, k = (i + 2) % 3;
-      derivative[i] = (torque[i] - (INERTIA[k] - INERTIA[j]) * omega[j] * omega[k] - 0.002 * omega[i]) / INERTIA[i];
-    }
-    for (unsigned i = 0; i < 3; i++) omega[i] += derivative[i] * DT;
-    const double w = q[0], x = q[1], y = q[2], z = q[3];
-    q[0] += 0.5 * DT * (-x * omega[0] - y * omega[1] - z * omega[2]);
-    q[1] += 0.5 * DT * (w * omega[0] + y * omega[2] - z * omega[1]);
-    q[2] += 0.5 * DT * (w * omega[1] + z * omega[0] - x * omega[2]);
-    q[3] += 0.5 * DT * (w * omega[2] + x * omega[1] - y * omega[0]);
-    const double norm = sqrt(q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]);
-    for (double &component : q) component /= norm;
-    rotate();
-    const double total = thrust[0] + thrust[1] + thrust[2] + thrust[3];
-    for (unsigned i = 0; i < 3; i++) {
-      acceleration[i] = -rotation[i][2] * total / MASS - 0.3 * (velocity[i] - wind[i]);
-      if (i == 2) acceleration[i] += GRAVITY;
-    }
-    // Flat ground stops a descent at up to 3 g, as landing gear does, without
-    // bounce, and supports a stationary vehicle until thrust lifts it.
-    if (position[2] >= 0 && velocity[2] > 0) {
-      acceleration[2] = -fmin(velocity[2] / DT, 3 * GRAVITY);
-    } else if (position[2] >= 0 && velocity[2] >= -1e-9 && acceleration[2] >= 0) {
-      for (unsigned i = 0; i < 3; i++) acceleration[i] = velocity[i] = omega[i] = 0;
-      if (ground_tilt != 0) rest_on_slope();
-    }
-    for (unsigned i = 0; i < 3; i++) {
-      velocity[i] += acceleration[i] * DT;
-      position[i] += velocity[i] * DT;
-    }
-  }
-
-  void imu_sample() const {
-    double force[3] = {};
-    for (unsigned body = 0; body < 3; body++) {
-      for (unsigned earth = 0; earth < 3; earth++) {
-        force[body] += rotation[earth][body] * (acceleration[earth] - (earth == 2 ? GRAVITY : 0));
-      }
-    }
-    // Native simulator boundary: rad/s, positive nose-down pitch; legacy
-    // accelerometer axes left/back/up in g, including drag and ground support.
-    state.gyro = state.gyro_raw = {{float(omega[0]), float(-omega[1]), float(omega[2])}};
-    state.gyro_delta_angle = {{float(omega[0] * DT), float(-omega[1] * DT), float(omega[2] * DT)}};
-    const double scale = accel_scale / GRAVITY;
-    state.accel_raw = {{float(-force[1] * scale), float(-force[0] * scale), float(-force[2] * scale)}};
-  }
-};
-
-struct fix_t {
-  double north, east, height, vn, ve, vd;
-};
-
-static void put_u32(uint8_t *bytes, int32_t value) {
-  const uint32_t bits = static_cast<uint32_t>(value);
-  for (unsigned i = 0; i < 4; i++) bytes[i] = bits >> (8 * i);
+// The gyro driver is absent natively: feed its outputs, the measured delta and
+// the specific force, NOT a gravity estimate.
+static void imu_sample(const multirotor_t &truth) {
+  truth.imu_sample(state.gyro, state.accel_raw);
+  state.gyro_raw = state.gyro;
+  state.gyro_delta_angle = state.gyro * float(SIM_DT);
 }
 
-// Deterministic pseudo-random sequence, uniform in [-1, 1].
-static double noise_sample(unsigned sample, unsigned axis) {
-  uint32_t x = sample * 2654435761U + axis * 40503U;
-  x ^= x >> 15;
-  x *= 2246822519U;
-  x ^= x >> 13;
-  return x / 2147483647.5 - 1;
-}
-
-static void gps_sample(const fix_t &fix, unsigned sample, double velocity_noise) {
-  // UBX NAV-PVT, same native serial/parser boundary as test_common/test_gps.
-  uint8_t packet[100] = {0xb5, 0x62, 1, 7, 92, 0};
-  uint8_t *p = packet + 6;
-  put_u32(p, time_millis());
-  p[20] = GPS_FIX_3D;
-  p[21] = 1;
-  p[23] = 12;
-  // Uniform noise of this amplitude has a standard deviation of amplitude / sqrt(3).
-  const double noise = 0.06 * sin(sample * 1.7);
-  const double vn = fix.vn + noise + velocity_noise * noise_sample(sample, 0);
-  const double ve = fix.ve - noise + velocity_noise * noise_sample(sample, 1);
-  put_u32(p + 24, lround(fix.east * 1e7 / 111194.93));
-  put_u32(p + 28, lround(fix.north * 1e7 / 111194.93));
-  put_u32(p + 36, lround(fix.height * 1000));
-  put_u32(p + 40, 500);
-  put_u32(p + 44, 800);
-  put_u32(p + 48, lround(vn * 1000));
-  put_u32(p + 52, lround(ve * 1000));
-  put_u32(p + 56, lround(fix.vd * 1000));
-  put_u32(p + 60, lround(hypot(vn, ve) * 1000));
-  double course = atan2(ve, vn) * 180 / M_PI;
-  if (course < 0) course += 360;
-  put_u32(p + 64, lround(course * 100000));
-  put_u32(p + 68, 100);
-  put_u32(p + 72, 200000);
-  for (unsigned i = 2; i < 98; i++) {
-    packet[98] += packet[i];
-    packet[99] += packet[98];
-  }
+static void gps_sample(const sim_fix_t &fix, unsigned sample, double velocity_noise) {
+  sim_nav_pvt_t packet;
+  sim_nav_pvt(packet, fix, time_millis(), sample, velocity_noise);
   TEST_ASSERT_EQUAL_UINT32(sizeof(packet), ring_buffer_write_multi(serial_gps.rx_buffer, packet, sizeof(packet)));
 }
 
@@ -229,8 +100,8 @@ struct scenario_t {
 
 struct flight_t {
   scenario_t scenario;
-  plant_t truth;
-  fix_t history[HISTORY_SIZE] = {};
+  multirotor_t truth{QUAD};
+  sim_fix_t history[HISTORY_SIZE] = {};
   unsigned tick = 0, next_gps = 0, gps_count = 0;
   bool arm = false, rth = false, mission_switch = false, poshold = false, rc_available = true, gps_available = true, baro_available = true;
   float roll = 0, pitch = 0, yaw = 0, throttle = 0;
@@ -238,7 +109,7 @@ struct flight_t {
   double gps_offset[2] = {};        // north, east meters; reported position glitches by this much
   double gps_height_error = 0;      // meters the reported altitude is off
   bool gps_frozen = false;          // the receiver keeps reporting the fix it froze at
-  fix_t frozen_fix = {};
+  sim_fix_t frozen_fix = {};
   double baro_drift = 0;            // meters the barometer reads high, from temperature or weather
   double return_height = 0, takeover_height = 0;
   double baro_error = 0;
@@ -300,8 +171,8 @@ struct flight_t {
     gps_status.version = 0x000A0000U;
     ring_buffer_clear(serial_gps.rx_buffer);
     ring_buffer_clear(serial_gps.tx_buffer);
-    truth.rotate();
-    truth.imu_sample();
+    truth.set_attitude(0, 0, 35 * M_PI / 180);
+    imu_sample(truth);
     imu_init();
   }
 
@@ -319,7 +190,7 @@ struct flight_t {
     time_test_advance_us(1000);
     history[tick % HISTORY_SIZE] = {truth.position[0], truth.position[1], -truth.position[2], truth.velocity[0], truth.velocity[1], truth.velocity[2]};
     if (tick >= next_gps) {
-      fix_t fix = history[(tick + HISTORY_SIZE - scenario.gps_delay_ms) % HISTORY_SIZE];
+      sim_fix_t fix = history[(tick + HISTORY_SIZE - scenario.gps_delay_ms) % HISTORY_SIZE];
       fix.vn += gps_velocity_bias[0];
       fix.ve += gps_velocity_bias[1];
       fix.north += gps_offset[0];
@@ -340,7 +211,7 @@ struct flight_t {
     if (baro_available && tick % 20 == 0) {
       // Turbulence wanders the static pressure over about 0.4 s, with a
       // standard deviation of baro_noise.
-      baro_error += 0.05 * (scenario.baro_noise * noise_sample(tick / 20, 2) * 11 - baro_error);
+      baro_error += 0.05 * (scenario.baro_noise * sim_noise(tick / 20, 2) * 11 - baro_error);
       // Rotor wash on the ground raises the static pressure, as logged: it
       // builds within 0.4 s of spin-up or touchdown, none shows during a
       // descent, and it clears within a second of lift-off.
@@ -370,7 +241,7 @@ struct flight_t {
     // SIMULATOR rx_process omits link timeout; use the normal LQI timeout.
     rx_lqi_update(100);
     rx_update();
-    truth.imu_sample();
+    imu_sample(truth);
     sixaxis_read();
     imu_calc();
     rx_process();
@@ -460,17 +331,17 @@ struct flight_t {
 void test_navigation_plant_specific_force_and_motor_signs() {
   // A ballistic body has zero specific force; feeding a gravity vector here
   // would silently give the estimator perfect attitude during acceleration.
-  plant_t falling;
+  multirotor_t falling{QUAD};
   falling.position[2] = -10;
   const float stopped[4] = {MOTOR_OFF, MOTOR_OFF, MOTOR_OFF, MOTOR_OFF};
   falling.step(stopped);
-  falling.imu_sample();
+  imu_sample(falling);
   TEST_ASSERT_FLOAT_WITHIN(1e-6f, 0, state.accel_raw.roll);
   TEST_ASSERT_FLOAT_WITHIN(1e-6f, 0, state.accel_raw.pitch);
   TEST_ASSERT_FLOAT_WITHIN(1e-6f, 0, state.accel_raw.yaw);
   TEST_ASSERT_TRUE(falling.velocity[2] > 0);
 
-  plant_t hovering;
+  multirotor_t hovering{QUAD};
   hovering.position[2] = -10;
   float motors[4];
   for (unsigned i = 0; i < 4; i++) {
@@ -478,7 +349,7 @@ void test_navigation_plant_specific_force_and_motor_signs() {
     hovering.speed[i] = double(motors[i]);
   }
   for (unsigned i = 0; i < 1000; i++) hovering.step(motors);
-  hovering.imu_sample();
+  imu_sample(hovering);
   TEST_ASSERT_FLOAT_WITHIN(1e-4f, -10, hovering.position[2]);
   TEST_ASSERT_FLOAT_WITHIN(1e-5f, 1, state.accel_raw.yaw);
   TEST_ASSERT_FLOAT_WITHIN(1e-5f, 0, state.gyro.roll);
@@ -486,7 +357,7 @@ void test_navigation_plant_specific_force_and_motor_signs() {
   // Left-rear thrust produces right roll, nose-down pitch and positive yaw.
   motors[0] += 0.1f;
   hovering.step(motors);
-  hovering.imu_sample();
+  imu_sample(hovering);
   TEST_ASSERT_TRUE(state.gyro.roll > 0 && state.gyro.pitch > 0 && state.gyro.yaw > 0);
   TEST_ASSERT_TRUE(hovering.speed[0] < double(motors[0])); // Motor response is not instantaneous.
 }
@@ -913,7 +784,7 @@ void test_navigation_motor_loop_wrong_heading() {
     flight.truth.q[1] = c * q[1] - s * q[2];
     flight.truth.q[2] = c * q[2] + s * q[1];
     flight.truth.q[3] = c * q[3] + s * q[0];
-    flight.truth.rotate();
+    flight.truth.update_rotation();
     flight.start_return();
     const double start[2] = {flight.truth.position[0], flight.truth.position[1]};
     bool acquired = false;
