@@ -12,7 +12,8 @@
 FAST_RAM constinit spi_device_t spi_dev[SPI_PORT_MAX] = {};
 FAST_RAM spi_txn_t txn_pool[SPI_TXN_MAX];
 DMA_RAM uint8_t txn_buffers[SPI_TXN_MAX][SPI_TXN_BUFFER_SIZE];
-static volatile uint32_t txn_free_bitmap = 0xFFFFFFFF; // All 32 bits set = all free
+static_assert(SPI_TXN_MAX < 32, "txn_free_bitmap holds one bit per transaction");
+static volatile uint32_t txn_free_bitmap = (1U << SPI_TXN_MAX) - 1; // all free
 
 extern void spi_device_init(spi_ports_t port);
 extern void spi_reconfigure(spi_bus_device_t *bus);
@@ -115,7 +116,7 @@ void spi_seg_submit_ex(spi_bus_device_t *bus, const spi_txn_opts_t opts) {
 
   for (uint32_t i = 0; i < opts.seg_count; i++) {
     const spi_txn_segment_t *seg = &opts.segs[i];
-    spi_txn_segment_t *txn_seg = &txn->segments[i];
+    spi_txn_rx_segment_t *txn_seg = &txn->segments[i];
 
     // Check if this segment will fit in the buffer
     if ((txn->size + seg->size) > SPI_TXN_BUFFER_SIZE) {
@@ -125,12 +126,10 @@ void spi_seg_submit_ex(spi_bus_device_t *bus, const spi_txn_opts_t opts) {
     switch (seg->type) {
     case TXN_CONST:
       txn_seg->rx_data = NULL;
-      txn_seg->tx_data = NULL;
       memcpy(txn->buffer + txn->size, seg->bytes, seg->size);
       break;
 
     case TXN_BUFFER:
-      txn_seg->tx_data = NULL;
       txn_seg->rx_data = seg->rx_data;
       if (seg->tx_data) {
         memcpy(txn->buffer + txn->size, seg->tx_data, seg->size);
@@ -174,7 +173,7 @@ void spi_txn_finish(spi_ports_t port) {
   if (txn->flags & TXN_DELAYED_RX) {
     uint32_t txn_size = 0;
     for (uint32_t i = 0; i < txn->segment_count; ++i) {
-      spi_txn_segment_t *seg = &txn->segments[i];
+      const spi_txn_rx_segment_t *seg = &txn->segments[i];
       if (seg->rx_data) {
         memcpy(seg->rx_data, (uint8_t *)txn->buffer + txn_size, seg->size);
       }

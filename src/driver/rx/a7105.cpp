@@ -26,6 +26,9 @@ void a7105_write_reg(a7105_reg_t reg, uint8_t data) {
   const spi_txn_segment_t segs[] = {
       spi_make_seg_const(reg, data),
   };
+  // Register tables are written back to back: keep one write in flight, so
+  // they cannot drain the shared transaction pool.
+  spi_txn_wait(&bus);
   spi_seg_submit_continue(&bus, segs);
 }
 

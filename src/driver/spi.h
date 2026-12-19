@@ -23,7 +23,7 @@ typedef struct {
   uint32_t irq;
 } spi_port_def_t;
 
-#define SPI_TXN_MAX 32
+#define SPI_TXN_MAX 16
 // Keep an empty ring slot even when every transaction is on one port.
 #define SPI_TXN_QUEUE_SIZE (SPI_TXN_MAX + 1)
 #define SPI_TXN_SEG_MAX 8
@@ -73,13 +73,20 @@ typedef enum {
 
 typedef void (*spi_txn_done_fn_t)(void *arg);
 
+// TX data is copied into the transaction buffer on submit; only the
+// destination of received bytes has to outlive it.
+typedef struct {
+  uint8_t *rx_data;
+  uint32_t size;
+} spi_txn_rx_segment_t;
+
 typedef struct {
   struct spi_bus_device *bus;
 
   volatile spi_txn_status_t status;
 
   uint8_t flags;
-  spi_txn_segment_t segments[SPI_TXN_SEG_MAX];
+  spi_txn_rx_segment_t segments[SPI_TXN_SEG_MAX];
   uint8_t segment_count;
 
   uint8_t *buffer;
