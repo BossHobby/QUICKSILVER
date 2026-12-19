@@ -139,7 +139,10 @@ COLD_CODE static void flight_reduce_rate() {
 
 // Every 200 passes: kept out of the loop and its fast RAM.
 __attribute__((noinline)) static void flight_check_rate() {
-  const bool overloaded = runtime_sum / 200.0f > state.looptime_autodetect + 5.0f;
+  // Workers run while Flight waits for a synchronous gyro read. Without that
+  // wait, keep 10% of the period for them.
+  const float limit = gyro_background_read ? state.looptime_autodetect * 0.9f : state.looptime_autodetect + 5.0f;
+  const bool overloaded = runtime_sum / 200.0f > limit;
   runtime_sum = 0;
   runtime_samples = 0;
   if (overloaded && state.looptime_autodetect < 500.0f)
@@ -157,7 +160,7 @@ static void flight_update_rate(uint32_t runtime_us) {
   if (state.looptime_us > 20000)
     failloop(FAILLOOP_LOOPTIME);
 
-  // Measure Flight work, including the synchronous gyro read, but excluding
+  // Measure Flight work, including a synchronous gyro read, but excluding
   // the notification and configuration waits.
   runtime_sum += runtime_us;
   if (++runtime_samples < 200)
@@ -281,6 +284,9 @@ HOT_DRIVER_CODE bool flight_timer_irq_handler() {
   flight_reload_ticks = flight_timer_reload(event, flight_reload_ticks);
   timer_up_set_period(flight_timer, flight_reload_ticks - 1);
 
+  // Flight wakes once the sample arrived, or now when it reads the gyro itself.
+  if (gyro_sample_start(threads[THREAD_FLIGHT].handle))
+    return false;
   BaseType_t wake = pdFALSE;
   vTaskNotifyGiveFromISR(threads[THREAD_FLIGHT].handle, &wake);
   return wake == pdTRUE;

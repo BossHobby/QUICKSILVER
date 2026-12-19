@@ -133,4 +133,5 @@ void mpu6xxx_configure();
 void mpu6xxx_write(uint8_t reg, uint8_t data);
 
 uint8_t mpu6xxx_read(uint8_t reg);
-void mpu6xxx_read_gyro_data(gyro_data_t *data);
+void mpu6xxx_sample_start(const gyro_transfer_t &transfer);
+void mpu6xxx_sample_parse(const uint8_t *gyro_buf, gyro_data_t *data);

@@ -302,6 +302,8 @@ void sixaxis_gyro_boot_cal() {
 }
 
 void sixaxis_gyro_cal() {
+  const gyro_sampling_pause_t pause;
+
   // When no window passes, the offset and the stored one keep their values and
   // the LED blinks.
   vec3_t zero;
@@ -320,6 +322,8 @@ void sixaxis_gyro_cal() {
 }
 
 void sixaxis_acc_cal() {
+  const gyro_sampling_pause_t pause;
+
   for (uint8_t retry = 0; retry < 15; ++retry) {
     if (sixaxis_wait_for_still(CAL_STILL_TIMEOUT_US)) {
       // break only if it's already still, otherwise, wait and try again

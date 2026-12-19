@@ -70,7 +70,8 @@
 
 gyro_types_t lsm6dsv16x_detect();
 void lsm6dsv16x_configure();
-void lsm6dsv16x_read_gyro_data(gyro_data_t *data);
+void lsm6dsv16x_sample_start(const gyro_transfer_t &transfer);
+void lsm6dsv16x_sample_parse(const uint8_t *gyro_buf, gyro_data_t *data);
 
 uint8_t lsm6dsv16x_read(uint8_t reg);
 void lsm6dsv16x_write(uint8_t reg, uint8_t data);

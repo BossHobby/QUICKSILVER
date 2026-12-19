@@ -173,15 +173,16 @@ void bmi3_read_data(uint8_t reg, uint8_t *data, uint32_t size) {
   spi_seg_submit_wait(&gyro_bus, segs);
 }
 
-void bmi323_read_gyro_data(gyro_data_t *data) {
+void bmi323_sample_start(const gyro_transfer_t &transfer) {
   spi_bus_device_reconfigure(&gyro_bus, SPI_MODE_TRAILING_EDGE, SPI_SPEED_FAST);
-  uint8_t gyro_buf[12];
   const spi_txn_segment_t segs[] = {
       spi_make_seg_const(BMI323_REG_ACC_DATA_X_LSB | 0x80, 0xFF),
-      spi_make_seg_buffer(gyro_buf, NULL, sizeof(gyro_buf)),
+      spi_make_seg_buffer(transfer.data, NULL, 12),
   };
-  gyro_spi_read(segs);
+  gyro_spi_submit(transfer, segs);
+}
 
+void bmi323_sample_parse(const uint8_t *gyro_buf, gyro_data_t *data) {
   data->accel.pitch = -(int16_t)((gyro_buf[1] << 8) | gyro_buf[0]);
   data->accel.roll = -(int16_t)((gyro_buf[3] << 8) | gyro_buf[2]);
   data->accel.yaw = (int16_t)((gyro_buf[5] << 8) | gyro_buf[4]);

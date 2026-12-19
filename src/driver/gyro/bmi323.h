@@ -219,4 +219,5 @@ uint8_t bmi3_read8(uint8_t reg);
 uint16_t bmi3_read16(uint8_t reg);
 void bmi323_read_data(uint8_t reg, uint8_t *data, uint32_t size);
 
-void bmi323_read_gyro_data(gyro_data_t *data);
+void bmi323_sample_start(const gyro_transfer_t &transfer);
+void bmi323_sample_parse(const uint8_t *gyro_buf, gyro_data_t *data);

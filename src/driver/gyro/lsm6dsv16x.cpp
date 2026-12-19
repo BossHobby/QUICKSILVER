@@ -92,15 +92,16 @@ void lsm6dsv16x_write(uint8_t reg, uint8_t data) {
   spi_seg_submit_wait(&gyro_bus, segs);
 }
 
-void lsm6dsv16x_read_gyro_data(gyro_data_t *data) {
+void lsm6dsv16x_sample_start(const gyro_transfer_t &transfer) {
   spi_bus_device_reconfigure(&gyro_bus, SPI_MODE_TRAILING_EDGE, SPI_SPEED_FAST);
-  uint8_t gyro_buf[14];
   const spi_txn_segment_t segs[] = {
       spi_make_seg_const(LSM6DSV_OUT_TEMP_L | 0x80),
-      spi_make_seg_buffer(gyro_buf, NULL, sizeof(gyro_buf)),
+      spi_make_seg_buffer(transfer.data, NULL, 14),
   };
-  gyro_spi_read(segs);
+  gyro_spi_submit(transfer, segs);
+}
 
+void lsm6dsv16x_sample_parse(const uint8_t *gyro_buf, gyro_data_t *data) {
   // Temperature: 16-bit signed little-endian, 256 LSB/°C, offset 25°C
   data->temp = (float)((int16_t)(((uint16_t)gyro_buf[1] << 8) | gyro_buf[0])) / 256.0f + 25.0f;
 

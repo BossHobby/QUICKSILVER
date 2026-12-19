@@ -198,4 +198,5 @@ void icm42605_configure();
 void icm42605_write(uint8_t reg, uint8_t data);
 
 uint8_t icm42605_read(uint8_t reg);
-void icm42605_read_gyro_data(gyro_data_t *data);
+void icm42605_sample_start(const gyro_transfer_t &transfer);
+void icm42605_sample_parse(const uint8_t *gyro_buf, gyro_data_t *data);

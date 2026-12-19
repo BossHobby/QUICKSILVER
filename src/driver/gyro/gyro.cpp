@@ -1,5 +1,7 @@
 #include "driver/gyro/gyro.h"
 
+#include <string.h>
+
 #include <FreeRTOS.h>
 #include <task.h>
 
@@ -20,13 +22,13 @@
 gyro_types_t gyro_type = GYRO_TYPE_INVALID;
 spi_bus_device_t gyro_bus = {};
 #endif
+bool gyro_background_read = false;
 
 #define GYRO_CLOCK_MAX_MISSED 3
 
 static constexpr UBaseType_t GYRO_NOTIFY_INDEX = 1;
 
 // EXTI owns this clock except initialization and the masked calibration reset.
-// SPI reads remain in Flight.
 static struct {
   gyro_clock_t timing;
   uint32_t nominal_period;
@@ -93,35 +95,62 @@ void gyro_test_clock_update(uint32_t sample) { gyro_clock_update(sample); }
 
 #ifdef USE_GYRO
 
-#ifndef STM32F4
-// Runs from the SPI completion interrupt after the received bytes are copied.
-HOT_DRIVER_CODE static void gyro_spi_read_done(void *arg) {
+// F4 polls instead: SPI1 DMA there must wait for DShot to release DMA2,
+// stalling the read behind a frame.
+static bool gyro_can_use_dma() {
+#ifdef STM32F4
+  return false;
+#else
+  return spi_port_has_dma(gyro_bus.port);
+#endif
+}
+
+// The sample the pacing timer started. The completion interrupt publishes it,
+// Flight consumes it with interrupts masked.
+static uint8_t gyro_sample[GYRO_SAMPLE_SIZE];
+static volatile bool gyro_sample_busy;
+static volatile bool gyro_sample_ready;
+static volatile bool gyro_sampling_paused;
+
+// Both run from the SPI completion interrupt after the received bytes are copied.
+HOT_DRIVER_CODE static void gyro_sample_done(void *arg) {
+  gyro_sample_busy = false;
+  gyro_sample_ready = true;
+  BaseType_t wake = pdFALSE;
+  vTaskNotifyGiveFromISR(static_cast<TaskHandle_t>(arg), &wake);
+  portYIELD_FROM_ISR(wake);
+}
+
+static void gyro_read_done(void *arg) {
   BaseType_t wake = pdFALSE;
   vTaskNotifyGiveIndexedFromISR(static_cast<TaskHandle_t>(arg), GYRO_NOTIFY_INDEX, &wake);
   portYIELD_FROM_ISR(wake);
 }
-#endif
 
-// Reads are synchronous for the caller: Flight, or OSD/USB calibration while
-// they own the configuration. With DMA the caller blocks until completion so
-// workers can run meanwhile. F4 polls instead: SPI1 DMA there must wait for
-// DShot to release DMA2, stalling the read behind a frame.
-// Out of line: every driver's sample read shares it.
-HOT_DRIVER_CODE __attribute__((noinline)) void gyro_spi_read_ex(const spi_txn_segment_t *segs, uint32_t count) {
-#ifndef STM32F4
-  if (spi_port_has_dma(gyro_bus.port)) {
-    spi_seg_submit_ex(&gyro_bus, {
-                                     .segs = segs,
-                                     .seg_count = count,
-                                     .done_fn = gyro_spi_read_done,
-                                     .done_fn_arg = xTaskGetCurrentTaskHandle(),
-                                 });
-    spi_txn_continue(&gyro_bus);
-    ulTaskNotifyTakeIndexed(GYRO_NOTIFY_INDEX, pdTRUE, portMAX_DELAY);
+// Out of line: every driver shares it.
+HOT_DRIVER_CODE __attribute__((noinline)) void gyro_spi_submit_ex(const gyro_transfer_t &transfer, const spi_txn_segment_t *segs, uint32_t count, bool last) {
+  if (!transfer.done_fn) {
+    spi_seg_submit_wait_ex(&gyro_bus, segs, count);
     return;
   }
-#endif
-  spi_seg_submit_wait_ex(&gyro_bus, segs, count);
+  spi_seg_submit_ex(&gyro_bus, {
+                                   .segs = segs,
+                                   .seg_count = count,
+                                   .done_fn = last ? transfer.done_fn : nullptr,
+                                   .done_fn_arg = transfer.done_fn_arg,
+                               });
+  spi_txn_continue(&gyro_bus);
+}
+
+gyro_sampling_pause_t::gyro_sampling_pause_t() {
+  gyro_sampling_paused = true;
+  while (gyro_sample_busy)
+    ;
+  gyro_sample_ready = false;
+}
+
+gyro_sampling_pause_t::~gyro_sampling_pause_t() {
+  gyro_sampling_paused = false;
 }
 
 static bool gyro_exti_conflicts(gpio_pins_t pin) {
@@ -248,6 +277,8 @@ gyro_types_t gyro_init() {
     break;
   }
 
+  gyro_background_read = gyro_type != GYRO_TYPE_INVALID && gyro_can_use_dma();
+
   gyro_clock_reset(US_TO_CYCLES(gyro_update_period()), gyro_type == GYRO_TYPE_MPU6000);
   if (gyro_type != GYRO_TYPE_INVALID && target.gyro.exti != PIN_NONE &&
       !gyro_exti_conflicts(target.rx_spi.exti) &&
@@ -301,10 +332,86 @@ float gyro_update_period() {
   }
 }
 
-// Stays in flash: the sample transfer, not this code, sets the read time, and
-// inlining it into HOT_CODE sixaxis_read() would put every driver in ITCM.
+HOT_DRIVER_CODE static void gyro_transfer_start(const gyro_transfer_t &transfer) {
+  switch (gyro_type) {
+  case GYRO_TYPE_MPU6000:
+  case GYRO_TYPE_MPU6500:
+  case GYRO_TYPE_ICM20601:
+  case GYRO_TYPE_ICM20602:
+  case GYRO_TYPE_ICM20608:
+  case GYRO_TYPE_ICM20689:
+    mpu6xxx_sample_start(transfer);
+    break;
+
+  case GYRO_TYPE_ICM42605:
+  case GYRO_TYPE_ICM42688P:
+  case GYRO_TYPE_ICM42622P:
+  case GYRO_TYPE_ICM42686P:
+    icm42605_sample_start(transfer);
+    break;
+
+  case GYRO_TYPE_LSM6DSO:
+    lsm6dso_sample_start(transfer);
+    break;
+
+  case GYRO_TYPE_LSM6DSV16X:
+  case GYRO_TYPE_LSM6DSK320X:
+    lsm6dsv16x_sample_start(transfer);
+    break;
+
+  case GYRO_TYPE_BMI270:
+    bmi270_sample_start(transfer);
+    break;
+
+  case GYRO_TYPE_BMI323:
+    bmi323_sample_start(transfer);
+    break;
+
+  default:
+    break;
+  }
+}
+
+HOT_DRIVER_CODE bool gyro_sample_start(TaskHandle_t flight) {
+  if (!gyro_background_read || gyro_sampling_paused)
+    return false;
+  // A transfer still queued behind another device on the bus wakes Flight.
+  if (gyro_sample_busy)
+    return true;
+  gyro_sample_busy = true;
+  gyro_transfer_start({gyro_sample, gyro_sample_done, flight});
+  return true;
+}
+
+// Blocks Flight, or OSD/USB calibration while they own the configuration.
+// With DMA the caller sleeps until completion so workers can run meanwhile.
+static void gyro_read_blocking(uint8_t *sample) {
+  if (!gyro_can_use_dma()) {
+    gyro_transfer_start({sample, nullptr, nullptr});
+    return;
+  }
+  gyro_transfer_start({sample, gyro_read_done, xTaskGetCurrentTaskHandle()});
+  ulTaskNotifyTakeIndexed(GYRO_NOTIFY_INDEX, pdTRUE, portMAX_DELAY);
+}
+
+// Stays in flash: inlining it into HOT_CODE sixaxis_read() would put every
+// driver in ITCM.
 __attribute__((noinline)) gyro_data_t gyro_read() {
   gyro_data_t data = {};
+  if (gyro_type == GYRO_TYPE_INVALID)
+    return data;
+
+  uint8_t sample[GYRO_SAMPLE_SIZE];
+  bool ready = false;
+  ATOMIC_BLOCK_ALL {
+    if (gyro_sample_ready) {
+      memcpy(sample, gyro_sample, sizeof(sample));
+      gyro_sample_ready = false;
+      ready = true;
+    }
+  }
+  if (!ready)
+    gyro_read_blocking(sample);
 
   switch (gyro_type) {
   case GYRO_TYPE_MPU6000:
@@ -312,38 +419,33 @@ __attribute__((noinline)) gyro_data_t gyro_read() {
   case GYRO_TYPE_ICM20601:
   case GYRO_TYPE_ICM20602:
   case GYRO_TYPE_ICM20608:
-  case GYRO_TYPE_ICM20689: {
-    mpu6xxx_read_gyro_data(&data);
+  case GYRO_TYPE_ICM20689:
+    mpu6xxx_sample_parse(sample, &data);
     break;
-  }
 
   case GYRO_TYPE_ICM42605:
   case GYRO_TYPE_ICM42688P:
   case GYRO_TYPE_ICM42622P:
-  case GYRO_TYPE_ICM42686P: {
-    icm42605_read_gyro_data(&data);
+  case GYRO_TYPE_ICM42686P:
+    icm42605_sample_parse(sample, &data);
     break;
-  }
 
-  case GYRO_TYPE_LSM6DSO: {
-    lsm6dso_read_gyro_data(&data);
+  case GYRO_TYPE_LSM6DSO:
+    lsm6dso_sample_parse(sample, &data);
     break;
-  }
 
   case GYRO_TYPE_LSM6DSV16X:
-  case GYRO_TYPE_LSM6DSK320X: {
-    lsm6dsv16x_read_gyro_data(&data);
+  case GYRO_TYPE_LSM6DSK320X:
+    lsm6dsv16x_sample_parse(sample, &data);
     break;
-  }
 
-  case GYRO_TYPE_BMI270: {
-    bmi270_read_gyro_data(&data);
+  case GYRO_TYPE_BMI270:
+    bmi270_sample_parse(sample, &data);
     break;
-  }
-  case GYRO_TYPE_BMI323: {
-    bmi323_read_gyro_data(&data);
+
+  case GYRO_TYPE_BMI323:
+    bmi323_sample_parse(sample, &data);
     break;
-  }
 
   default:
     break;
@@ -369,5 +471,9 @@ void gyro_calibrate() {
 #else
 float gyro_update_period() {
   return 250.0f;
+}
+
+bool gyro_sample_start(TaskHandle_t) {
+  return false;
 }
 #endif

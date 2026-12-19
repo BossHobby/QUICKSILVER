@@ -80,6 +80,20 @@ void test_flight_rate_fallback_cap_and_no_automatic_speedup() {
   TEST_ASSERT_EQUAL_UINT8(2, state.looptime_warning);
 }
 
+void test_flight_rate_fallback_reserves_worker_time_with_background_gyro() {
+  begin_timing();
+  state.loop_counter = 200;
+  gyro_background_read = true;
+  for (unsigned i = 0; i < 200; i++)
+    next_loop(105, 125);
+  TEST_ASSERT_EQUAL_FLOAT(125, state.looptime_autodetect);
+  // Nothing else in the pass waits, so this would leave the workers 5 us.
+  for (unsigned i = 0; i < 200; i++)
+    next_loop(120, 125);
+  gyro_background_read = false;
+  TEST_ASSERT_EQUAL_FLOAT(250, state.looptime_autodetect);
+}
+
 void test_flight_maintenance_reset_excludes_delays_and_restarts_average() {
   begin_timing();
   state.loop_counter = 200;

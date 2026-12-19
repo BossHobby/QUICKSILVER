@@ -55,6 +55,7 @@ extern void test_flight_native_timer_period_and_coalescing();
 extern void test_flight_system_load_tracks_idle_share();
 extern void test_flight_timing_separates_runtime_and_period_across_wrap();
 extern void test_flight_rate_fallback_cap_and_no_automatic_speedup();
+extern void test_flight_rate_fallback_reserves_worker_time_with_background_gyro();
 extern void test_flight_maintenance_reset_excludes_delays_and_restarts_average();
 extern void test_flight_gyro_pll_tracks_drift_and_mpu6000_phase();
 extern void test_flight_gyro_pll_reacquires_and_preserves_fallback();
@@ -389,6 +390,7 @@ int main(int argc, char **argv) {
   RUN_TEST(test_flight_system_load_tracks_idle_share);
   RUN_TEST(test_flight_timing_separates_runtime_and_period_across_wrap);
   RUN_TEST(test_flight_rate_fallback_cap_and_no_automatic_speedup);
+  RUN_TEST(test_flight_rate_fallback_reserves_worker_time_with_background_gyro);
   RUN_TEST(test_flight_maintenance_reset_excludes_delays_and_restarts_average);
   RUN_TEST(test_flight_gyro_pll_tracks_drift_and_mpu6000_phase);
   RUN_TEST(test_flight_gyro_pll_reacquires_and_preserves_fallback);
