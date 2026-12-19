@@ -733,6 +733,56 @@ void blackbox_capture() {
   blackbox_capture_frame();
 }
 
+void blackbox_update(TickType_t &wait) {
+  mutex_guard_t guard(blackbox_storage_mutex);
+  // Keep storage progressing even when no new sample is available. Once a log
+  // is open, its writer FIFO can accept samples while device I/O is busy.
+  const bool storage_ready = blackbox_device_update(wait);
+  if (!mailbox.pending.load(std::memory_order_acquire)) {
+    // Recheck after observing stop, in case the producer just published its
+    // final sample. Finalization must follow encoding that sample.
+    if (storage_ready && writer.session_id != 0 && mailbox.recording.load(std::memory_order_acquire) != writer.session_id &&
+        !mailbox.pending.load(std::memory_order_acquire)) {
+      blackbox_device_finish();
+      writer.session_id = 0;
+      wait = 0;
+    }
+    return;
+  }
+
+  if (writer.session_id != mailbox.session_id) {
+    if (!storage_ready) {
+      return;
+    }
+    if (writer.session_id != 0) {
+      blackbox_device_finish();
+      writer.session_id = 0;
+      wait = 0;
+      return;
+    }
+    if (!blackbox_device_restart(mailbox.settings.field_flags, mailbox.settings.rate, mailbox.settings.looptime, &mailbox.profile)) {
+      return;
+    }
+    writer.session_id = mailbox.session_id;
+    writer.previous = {};
+    wait = 0;
+  }
+
+  const blackbox_t &frame = mailbox.frame;
+  const blackbox_frame_type_t frame_type = (writer.previous.loop == 0 || frame.loop % BLACKBOX_I_FRAME_INTERVAL == 0) ?
+                                              BLACKBOX_FRAME_I : BLACKBOX_FRAME_P;
+  if (blackbox_device_write_frame(mailbox.settings.field_flags, &frame, &writer.previous, frame_type)) {
+    writer.previous = frame;
+  }
+  // A rejected write is a dropped frame. Keep the last successful delta base.
+  mailbox.pending.store(false, std::memory_order_release);
+  // An idle backend can consume the new bytes under this same ownership.
+  // Bound the pass to one sample and one extra service call; hardware waits
+  // and software continuation deadlines retain the normal yield boundary.
+  if (wait == portMAX_DELAY)
+    blackbox_device_update(wait);
+}
+
 void blackbox_thread(void *) {
   TickType_t wait = 0;
   for (;;) {
@@ -740,53 +790,7 @@ void blackbox_thread(void *) {
     // Share every pass with ready workers, including those completion bursts.
     taskYIELD();
     ulTaskNotifyTake(pdTRUE, wait);
-    mutex_guard_t guard(blackbox_storage_mutex);
-    // Keep storage progressing even when no new sample is available. Once a log
-    // is open, its writer FIFO can accept samples while device I/O is busy.
-    const bool storage_ready = blackbox_device_update(wait);
-    if (!mailbox.pending.load(std::memory_order_acquire)) {
-      // Recheck after observing stop, in case the producer just published its
-      // final sample. Finalization must follow encoding that sample.
-      if (storage_ready && writer.session_id != 0 && mailbox.recording.load(std::memory_order_acquire) != writer.session_id &&
-          !mailbox.pending.load(std::memory_order_acquire)) {
-        blackbox_device_finish();
-        writer.session_id = 0;
-        wait = 0;
-      }
-      continue;
-    }
-
-    if (writer.session_id != mailbox.session_id) {
-      if (!storage_ready) {
-        continue;
-      }
-      if (writer.session_id != 0) {
-        blackbox_device_finish();
-        writer.session_id = 0;
-        wait = 0;
-        continue;
-      }
-      if (!blackbox_device_restart(mailbox.settings.field_flags, mailbox.settings.rate, mailbox.settings.looptime, &mailbox.profile)) {
-        continue;
-      }
-      writer.session_id = mailbox.session_id;
-      writer.previous = {};
-      wait = 0;
-    }
-
-    const blackbox_t &frame = mailbox.frame;
-    const blackbox_frame_type_t frame_type = (writer.previous.loop == 0 || frame.loop % BLACKBOX_I_FRAME_INTERVAL == 0) ?
-                                                BLACKBOX_FRAME_I : BLACKBOX_FRAME_P;
-    if (blackbox_device_write_frame(mailbox.settings.field_flags, &frame, &writer.previous, frame_type)) {
-      writer.previous = frame;
-    }
-    // A rejected write is a dropped frame. Keep the last successful delta base.
-    mailbox.pending.store(false, std::memory_order_release);
-    // An idle backend can consume the new bytes under this same ownership.
-    // Bound the pass to one sample and one extra service call; hardware waits
-    // and software continuation deadlines retain the normal yield boundary.
-    if (wait == portMAX_DELAY)
-      blackbox_device_update(wait);
+    blackbox_update(wait);
   }
 }
 

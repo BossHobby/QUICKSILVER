@@ -217,6 +217,8 @@ typedef enum {
 cbor_result_t cbor_encode_blackbox_frame(cbor_value_t *enc, const blackbox_t *current, const blackbox_t *previous, blackbox_frame_type_t frame_type, const uint32_t field_flags);
 
 void blackbox_init();
+// One storage pass under its mutex; wait becomes the next service deadline.
+void blackbox_update(TickType_t &wait);
 void blackbox_thread(void *);
 void blackbox_reset();
 void blackbox_set_debug(blackbox_debug_flag_t flag, uint8_t index, int16_t data);
