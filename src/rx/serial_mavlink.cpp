@@ -344,7 +344,6 @@ static packet_status_t mavlink_process_channels_override(const mavlink_rx_frame_
     return PACKET_DATA_RECEIVED;
   }
 
-  rx_lqi_got_packet();
   return PACKET_CHANNELS_RECEIVED;
 }
 
@@ -386,7 +385,6 @@ static packet_status_t mavlink_process_channels(const mavlink_rx_frame_t *f) {
     return PACKET_DATA_RECEIVED;
   }
 
-  rx_lqi_got_packet();
   return PACKET_CHANNELS_RECEIVED;
 }
 
