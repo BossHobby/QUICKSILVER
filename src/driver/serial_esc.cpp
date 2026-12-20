@@ -9,10 +9,6 @@
 
 #define BIT_TIME(baud) (SYS_CLOCK_FREQ_HZ / (baud))
 #define BIT_TIME_HALF(baud) (BIT_TIME(baud) / 2)
-#define BIT_TIME_3_4(baud) (BIT_TIME_HALF(baud) + (BIT_TIME_HALF(baud) / 2))
-
-#define START_BIT_TIME(baud) (BIT_TIME_3_4(baud))
-#define STOP_BIT_TIME(baud) ((BIT_TIME(baud) * 9) + BIT_TIME_HALF(baud))
 
 void serial_esc_set_input(gpio_pins_t pin) {
   gpio_config_t gpio_init = gpio_config_default();
@@ -42,9 +38,10 @@ bool serial_esc_read(gpio_pins_t pin, uint32_t baud, uint8_t *bt) {
     }
   }
 
-  // start bit
+  // Sample in the middle of each bit: interrupts delay both the edge detection
+  // and the samples, and the ESC runs from its own oscillator.
   const uint32_t bit_time = BIT_TIME(baud);
-  uint32_t btime = START_BIT_TIME(baud);
+  uint32_t btime = BIT_TIME_HALF(baud);
   uint16_t bitmask = 0;
   uint8_t bit = 0;
 
