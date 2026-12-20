@@ -5,6 +5,7 @@
 #include <unistd.h>
 
 #include "control/control.h"
+#include "control/imu.h"
 #include "control/navigation.h"
 #ifdef VEHICLE_MULTI
 #include "control/multi/navigation.h"
@@ -339,6 +340,46 @@ static void load_test_flight(void *) {
   }
   if (state.cpu_load < 50 || state.cpu_load > 100) _exit(1);
   _exit(0);
+}
+
+// A stick gesture calibration blocks Flight for seconds. Integrated over that
+// wait, the next sample's gyro noise became a bias of degrees per second,
+// which tilted level mode after takeoff.
+void test_flight_maintenance_wait_teaches_no_gyro_bias() {
+  begin_timing();
+  flags.on_ground = 1;
+  state.accel_raw = {{0, 0, ACC_1G}};
+  state.gyro = {};
+  state.gyro_delta_angle = {};
+  state.GEstG = {{0, 0, ACC_1G}};
+  imu_reset_gyro_bias();
+  for (int i = 0; i < 16000; i++) {
+    next_loop(70, 125);
+    imu_calc();
+  }
+
+  const uint32_t uptime = state.uptime_ms;
+  flight_reset_runtime();
+  next_loop(70, 3000000);
+  const float maintenance_looptime = state.looptime;
+  TEST_ASSERT_UINT32_WITHIN(1, uptime + 3000, state.uptime_ms);
+  state.gyro.roll = 0.3f * DEGTORAD;
+  state.gyro_delta_angle = state.gyro * state.looptime;
+  imu_calc();
+
+  state.gyro = {};
+  state.gyro_delta_angle = {};
+  flags.arm_state = 1;
+  flags.on_ground = 0;
+  for (int i = 0; i < 80000; i++) {
+    next_loop(70, 125);
+    imu_calc();
+  }
+  TEST_ASSERT_FLOAT_WITHIN(0.5f * DEGTORAD, 0, state.attitude.roll);
+  TEST_ASSERT_FLOAT_WITHIN(0.5f * DEGTORAD, 0, state.attitude.pitch);
+  TEST_ASSERT_FLOAT_WITHIN(0.000001f, 0.000125f, maintenance_looptime);
+  flags.arm_state = 0;
+  flags.on_ground = 1;
 }
 
 void test_flight_system_load_tracks_idle_share() {

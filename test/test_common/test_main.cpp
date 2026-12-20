@@ -53,6 +53,7 @@ extern void test_gestures_reset_disabled_mode_changes_and_ambiguous_input();
 extern void test_gestures_threshold_crossing_and_long_shortcut_press();
 extern void test_gestures_slow_stick_travel();
 extern void test_flight_native_timer_period_and_coalescing();
+extern void test_flight_maintenance_wait_teaches_no_gyro_bias();
 extern void test_flight_system_load_tracks_idle_share();
 extern void test_flight_timing_separates_runtime_and_period_across_wrap();
 extern void test_flight_rate_fallback_cap_and_no_automatic_speedup();
@@ -389,6 +390,7 @@ int main(int argc, char **argv) {
   RUN_TEST(test_io_worker_publishes_rx_without_configuration_wait);
   RUN_TEST(test_io_worker_services_cadence_without_notification);
   RUN_TEST(test_flight_native_timer_period_and_coalescing);
+  RUN_TEST(test_flight_maintenance_wait_teaches_no_gyro_bias);
   RUN_TEST(test_flight_system_load_tracks_idle_share);
   RUN_TEST(test_flight_timing_separates_runtime_and_period_across_wrap);
   RUN_TEST(test_flight_rate_fallback_cap_and_no_automatic_speedup);

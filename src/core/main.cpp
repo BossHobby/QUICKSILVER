@@ -149,8 +149,8 @@ __attribute__((noinline)) static void flight_check_rate() {
     flight_reduce_rate();
 }
 
-static void flight_update_rate(uint32_t runtime_us) {
-  if (skip_loop_sample.exchange(false)) {
+static void flight_update_rate(uint32_t runtime_us, bool skip_sample) {
+  if (skip_sample) {
     runtime_sum = 0;
     runtime_samples = 0;
     return;
@@ -211,13 +211,16 @@ static void flight_time_add(uint32_t *ms, uint32_t *remainder, uint32_t cycles) 
 static void flight_update_loop(uint32_t elapsed_cycles) {
   const uint32_t now = time_cycles();
   const uint32_t loop_cycles = now - last_loop_cycles;
+  const bool skip_sample = skip_loop_sample.exchange(false);
   state.looptime_us = CYCLES_TO_US(loop_cycles);
-  state.looptime = state.looptime_us * 1e-6f;
+  // After maintenance held Flight, integrate one nominal step: over the whole
+  // wait, a single gyro sample would teach the IMU a false gyro bias.
+  state.looptime = (skip_sample ? state.looptime_autodetect : state.looptime_us) * 1e-6f;
   state.looptime_inverse = state.looptime > 0.0f ? 1.0f / state.looptime : 0.0f;
   state.loop_counter++;
   last_loop_cycles = now;
   flight_update_load();
-  flight_update_rate(CYCLES_TO_US(elapsed_cycles));
+  flight_update_rate(CYCLES_TO_US(elapsed_cycles), skip_sample);
   flight_time_add(&state.uptime_ms, &uptime_remainder, loop_cycles);
   if (flags.arm_state)
     flight_time_add(&state.armtime_ms, &armtime_remainder, loop_cycles);
