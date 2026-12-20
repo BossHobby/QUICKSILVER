@@ -51,6 +51,7 @@ extern void test_gestures_shortcuts_and_clock_wrap();
 extern void test_gestures_menu_taps_and_hold_repeat();
 extern void test_gestures_reset_disabled_mode_changes_and_ambiguous_input();
 extern void test_gestures_threshold_crossing_and_long_shortcut_press();
+extern void test_gestures_slow_stick_travel();
 extern void test_flight_native_timer_period_and_coalescing();
 extern void test_flight_system_load_tracks_idle_share();
 extern void test_flight_timing_separates_runtime_and_period_across_wrap();
@@ -421,6 +422,7 @@ int main(int argc, char **argv) {
   RUN_TEST(test_gestures_menu_taps_and_hold_repeat);
   RUN_TEST(test_gestures_reset_disabled_mode_changes_and_ambiguous_input);
   RUN_TEST(test_gestures_threshold_crossing_and_long_shortcut_press);
+  RUN_TEST(test_gestures_slow_stick_travel);
   RUN_TEST(test_baro_altitude_reference_without_gps);
   RUN_TEST(test_resource_timer_tag_roundtrip);
   RUN_TEST(test_sdcard_csd_capacity);

@@ -84,7 +84,7 @@ void test_gestures_reset_disabled_mode_changes_and_ambiguous_input() {
       gestures_detect(gesture_sticks('C'), true, true, gesture_time);
       gestures_detect(gesture_sticks('C'), true, false, gesture_time);
     } else {
-      TEST_ASSERT_EQUAL(GESTURE_NONE, hold_gesture('?', 60000));
+      TEST_ASSERT_EQUAL(GESTURE_NONE, hold_gesture('?', 700000));
     }
     TEST_ASSERT_EQUAL(GESTURE_NONE, tap_gesture('R'));
     TEST_ASSERT_EQUAL(GESTURE_NONE, hold_gesture('C', 700000));
@@ -107,4 +107,31 @@ void test_gestures_threshold_crossing_and_long_shortcut_press() {
   TEST_ASSERT_EQUAL(GESTURE_NONE, hold_gesture('D', 500000));
   TEST_ASSERT_EQUAL(GESTURE_NONE, hold_gesture('C', 60000));
   TEST_ASSERT_EQUAL(GESTURE_NONE, tap_gesture('D'));
+}
+
+void test_gestures_slow_stick_travel() {
+  const char directions[] = {'U', 'D', 'L', 'R'};
+  const gesture_command_t commands[] = {GESTURE_MENU_UP, GESTURE_MENU_DOWN, GESTURE_MENU_LEFT, GESTURE_MENU_RIGHT};
+  begin_gestures(true);
+  for (uint32_t i = 0; i < 4; i++) {
+    TEST_ASSERT_EQUAL(GESTURE_NONE, hold_gesture('?', 150000));
+    TEST_ASSERT_EQUAL(GESTURE_NONE, hold_gesture(directions[i], 20000)); // a flick, barely at full deflection
+    TEST_ASSERT_EQUAL(GESTURE_NONE, hold_gesture('?', 150000));
+    TEST_ASSERT_EQUAL(commands[i], hold_gesture('C', 60000));
+  }
+
+  // Partial deflection alone is no input, and a held press only repeats at full deflection.
+  TEST_ASSERT_EQUAL(GESTURE_NONE, hold_gesture('?', 300000));
+  TEST_ASSERT_EQUAL(GESTURE_NONE, hold_gesture('C', 60000));
+  TEST_ASSERT_EQUAL(GESTURE_MENU_UP, hold_gesture('U', 500000));
+  TEST_ASSERT_EQUAL(GESTURE_NONE, hold_gesture('?', 200000));
+  TEST_ASSERT_EQUAL(GESTURE_NONE, hold_gesture('C', 60000));
+
+  begin_gestures(false);
+  for (unsigned i = 0; i < 3; i++) {
+    TEST_ASSERT_EQUAL(GESTURE_NONE, hold_gesture('?', 80000));
+    TEST_ASSERT_EQUAL(GESTURE_NONE, hold_gesture('R', 60000));
+    TEST_ASSERT_EQUAL(GESTURE_NONE, hold_gesture('?', 80000));
+    TEST_ASSERT_EQUAL(i == 2 ? GESTURE_OPEN_MENU : GESTURE_NONE, hold_gesture('C', 60000));
+  }
 }

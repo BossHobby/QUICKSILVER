@@ -83,7 +83,12 @@ gesture_command_t gestures_detect(const vec4_t &sticks, bool enabled, bool menu,
     detector.since = now_us;
     return GESTURE_NONE;
   }
-  const gesture_direction_t direction = stick_direction(sticks);
+  // Between the center and full deflection the last position still counts, so
+  // slow stick travel neither drops a press nor cuts a flick short.
+  const gesture_direction_t position = stick_direction(sticks);
+  const gesture_direction_t direction = position == DIRECTION_INVALID ? detector.direction : position;
+  if (direction == DIRECTION_INVALID)
+    return GESTURE_NONE;
   if (direction != detector.direction) {
     detector.direction = direction;
     detector.since = now_us;
@@ -91,17 +96,6 @@ gesture_command_t gestures_detect(const vec4_t &sticks, bool enabled, bool menu,
   }
   const uint32_t held = now_us - detector.since;
   const uint32_t neutral_time = menu ? MENU_IDLE_US : SHORTCUT_IDLE_US;
-
-  // Sticks pass through the threshold gap on every press/release. Only a
-  // sustained ambiguous position invalidates an otherwise valid sequence.
-  if (direction == DIRECTION_INVALID) {
-    if (held >= DEBOUNCE_US) {
-      detector.ready = false;
-      detector.press = DIRECTION_INVALID;
-      detector.count = 0;
-    }
-    return GESTURE_NONE;
-  }
 
   if (direction == DIRECTION_CENTER) {
     if (held >= neutral_time) {
@@ -139,7 +133,7 @@ gesture_command_t gestures_detect(const vec4_t &sticks, bool enabled, bool menu,
       detector.ready = false;
       detector.press = DIRECTION_INVALID;
       detector.count = 0;
-    } else if (now_us - detector.repeat >= REPEAT_US) {
+    } else if (position == direction && now_us - detector.repeat >= REPEAT_US) {
       detector.repeat = now_us;
       detector.repeated = true;
       return menu_command(direction);
