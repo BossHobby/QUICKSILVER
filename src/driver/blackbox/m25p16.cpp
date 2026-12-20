@@ -7,7 +7,8 @@
 #include "util/util.h"
 
 #define M25P16_BAUD_RATE MHZ_TO_HZ(21)
-#define M25P16_BUSY_RETRY_US 1000
+// A page program takes about 100 us to transfer and typically 400 us to finish.
+#define M25P16_BUSY_RETRY_US 500
 
 #define JEDEC_ID_MACRONIX_MX25L3206E 0xC22016
 #define JEDEC_ID_MACRONIX_MX25L6406E 0xC22017
@@ -38,6 +39,13 @@ static volatile bool status_done;
 static uint8_t status_buffer[2];
 static bool status_busy;
 static uint32_t status_checked_at;
+
+// After a program or erase command. The chip is busy for a while, so the first
+// status read waits out the retry time instead of confirming that.
+static void m25p16_mark_busy() {
+  status_busy = true;
+  status_checked_at = time_micros();
+}
 
 static void m25p16_status_done(void *) {
   status_done = true;
@@ -75,14 +83,13 @@ void m25p16_init() {
 }
 
 bool m25p16_is_ready() {
-  // Completion and capture notifications may arrive before the worker waits.
-  // Once BUSY was observed, they must not trigger another status transaction
-  // before the device retry deadline. DMA completion itself remains immediate.
-  if (status_busy && uint32_t(time_micros() - status_checked_at) < M25P16_BUSY_RETRY_US) {
-    return false;
-  }
   if (!spi_txn_ready(&bus)) {
     spi_txn_continue(&bus);
+    return false;
+  }
+  // Capture notifications may arrive while the chip is busy. They must not
+  // trigger a status transaction before the retry deadline.
+  if (status_busy && uint32_t(time_micros() - status_checked_at) < M25P16_BUSY_RETRY_US) {
     return false;
   }
 
@@ -174,10 +181,11 @@ bool m25p16_page_program(const uint32_t addr, const uint8_t *buf, const uint32_t
         spi_make_seg_buffer(NULL, cmd_addr, 1 + m25p16_addr_size()),
         spi_make_seg_buffer(NULL, buf, size),
     };
-    spi_seg_submit(&bus, segs, .done_fn = blackbox_device_notify_from_isr);
+    spi_seg_submit(&bus, segs);
   }
 
   spi_txn_continue(&bus);
+  m25p16_mark_busy();
   return true;
 }
 
@@ -200,10 +208,11 @@ bool m25p16_write_addr(const uint8_t cmd, const uint32_t addr, uint8_t *data, co
         spi_make_seg_buffer(NULL, cmd_addr, 1 + m25p16_addr_size()),
         spi_make_seg_buffer(NULL, data, len),
     };
-    spi_seg_submit(&bus, segs, .done_fn = blackbox_device_notify_from_isr);
+    spi_seg_submit(&bus, segs);
   }
 
   spi_txn_continue(&bus);
+  m25p16_mark_busy();
   return true;
 }
 
@@ -222,10 +231,11 @@ bool m25p16_chip_erase() {
     const spi_txn_segment_t segs[] = {
         spi_make_seg_const(M25P16_BULK_ERASE),
     };
-    spi_seg_submit(&bus, segs, .done_fn = blackbox_device_notify_from_isr);
+    spi_seg_submit(&bus, segs);
   }
 
   spi_txn_continue(&bus);
+  m25p16_mark_busy();
   return true;
 }
 

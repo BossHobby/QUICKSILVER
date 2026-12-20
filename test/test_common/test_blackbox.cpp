@@ -227,36 +227,44 @@ static void test_blackbox_captures_before_delayed_encoding_body() {
   }
 }
 
-static void test_blackbox_mailbox_overrun_and_session_drain_body() {
+static void test_blackbox_queue_overrun_and_session_drain_body() {
   blackbox_test_t fixture;
   const uint32_t fields = profile.blackbox.field_flags;
   flags.arm_state = 1;
   blackbox_capture();
-  const auto first = capture_frame(1, 1, 125, 1);
-  for (unsigned i = 2; i <= 40; i++) capture_frame(i, i, i * 125, 9);
-  step_blackbox();
-  TEST_ASSERT_EQUAL_UINT(1, writes);
-  expect_frame(0, fields, first, first, BLACKBOX_FRAME_I);
+  blackbox_t expected[8];
+  for (unsigned i = 0; i < 8; i++) expected[i] = capture_frame(i + 1, i + 1, (i + 1) * 125, i + 1);
+  // A full queue drops new samples, never overwrites queued ones.
+  for (unsigned i = 9; i <= 40; i++) capture_frame(i, i, i * 125, 99);
+  step_blackbox(); // One pass catches up.
+  TEST_ASSERT_EQUAL_UINT(8, writes);
+  for (unsigned i = 0; i < 8; i++)
+    expect_frame(i, fields, expected[i], expected[i ? i - 1 : 0], i ? BLACKBOX_FRAME_P : BLACKBOX_FRAME_I);
   const auto last = capture_frame(41, 41, 5125, 2);
   flags.arm_state = 0;
   blackbox_capture();
-  // Rearm before the old sample is consumed. It must retain its old session.
+  // Rearm before the old sample is consumed. It must retain its old session,
+  // and the new one waits for it.
   flags.arm_state = 1;
   blackbox_capture();
-  capture_frame(1, 42, 5250, 9); // Busy mailbox: drop, never overwrite the old frame.
+  capture_frame(1, 42, 5250, 9);
   step_blackbox();
-  TEST_ASSERT_EQUAL_UINT(2, writes);
-  expect_frame(1, fields, last, first, BLACKBOX_FRAME_P);
+  TEST_ASSERT_EQUAL_UINT(9, writes);
+  expect_frame(8, fields, last, expected[7], BLACKBOX_FRAME_P);
   const auto next = capture_frame(2, 43, 5375, 3);
   step_blackbox(); // Finish old session before starting the next.
   TEST_ASSERT_EQUAL_UINT(1, stops);
+  // Capture continues while storage commits the old log.
+  const auto after = capture_frame(3, 44, 5500, 4);
   for (unsigned i = 0; i < 2; i++) {
     step_blackbox();
     TEST_ASSERT_EQUAL_UINT(1, starts);
   }
   step_blackbox();
   TEST_ASSERT_EQUAL_UINT(2, starts);
-  expect_frame(2, fields, next, next, BLACKBOX_FRAME_I);
+  TEST_ASSERT_EQUAL_UINT(11, writes);
+  expect_frame(9, fields, next, next, BLACKBOX_FRAME_I);
+  expect_frame(10, fields, after, next, BLACKBOX_FRAME_P);
   flags.arm_state = 0;
   blackbox_capture();
   step_blackbox();
@@ -922,6 +930,40 @@ void test_blackbox_pframe_encoding() {
 }
 
 // Test frame type bit handling
+void test_blackbox_p_frame_trims_unchanged_tail() {
+  const uint32_t fields = (1 << BBOX_FIELD_OUTPUT) | (1 << BBOX_FIELD_DEBUG);
+  blackbox_t previous = {}, current = {};
+  // An unchanged value before the last change stays in the array.
+  current.output.axis[0] = 5;
+  current.output.axis[3] = -7;
+  current.debug[BLACKBOX_DEBUG_SIZE - 1] = 9;
+  for (const blackbox_frame_type_t type : {BLACKBOX_FRAME_I, BLACKBOX_FRAME_P}) {
+    uint8_t buffer[BLACKBOX_MAX_SIZE];
+    cbor_value_t codec;
+    cbor_encoder_init(&codec, buffer, sizeof(buffer));
+    TEST_ASSERT_EQUAL(CBOR_OK, cbor_encode_blackbox_frame(&codec, &current, &previous, type, fields));
+    cbor_decoder_init(&codec, buffer, cbor_encoder_len(&codec));
+    cbor_container_t array;
+    TEST_ASSERT_TRUE(cbor_decode_array(&codec, &array) >= CBOR_OK);
+    for (unsigned i = 0; i < 3; i++) TEST_ASSERT_TRUE(cbor_decode_skip(&codec) >= CBOR_OK); // flags, loop, time
+    const uint32_t outputs = type == BLACKBOX_FRAME_P ? 4 : MOTOR_PIN_MAX;
+    TEST_ASSERT_TRUE(cbor_decode_array(&codec, &array) >= CBOR_OK);
+    TEST_ASSERT_EQUAL_UINT32(outputs, cbor_decode_array_size(&codec, &array));
+    for (unsigned i = 0; i < outputs; i++) {
+      int16_t value;
+      TEST_ASSERT_TRUE(cbor_decode_int16_t(&codec, &value) >= CBOR_OK);
+      TEST_ASSERT_EQUAL_INT16(current.output.axis[i], value);
+    }
+    TEST_ASSERT_TRUE(cbor_decode_array(&codec, &array) >= CBOR_OK);
+    TEST_ASSERT_EQUAL_UINT32(BLACKBOX_DEBUG_SIZE, cbor_decode_array_size(&codec, &array));
+    for (unsigned i = 0; i < BLACKBOX_DEBUG_SIZE; i++) {
+      int16_t value;
+      TEST_ASSERT_TRUE(cbor_decode_int16_t(&codec, &value) >= CBOR_OK);
+      TEST_ASSERT_EQUAL_INT16(current.debug[i], value);
+    }
+  }
+}
+
 void test_blackbox_frame_type_bit() {
   uint32_t iframe_flags = 0xFF; // Some field flags
   uint32_t pframe_flags = 0xFF | BLACKBOX_FRAME_TYPE_BIT; // Same flags with frame type bit
@@ -1086,8 +1128,8 @@ void test_blackbox_captures_before_delayed_encoding() {
   run_blackbox_test(test_blackbox_captures_before_delayed_encoding_body);
 }
 
-void test_blackbox_mailbox_overrun_and_session_drain() {
-  run_blackbox_test(test_blackbox_mailbox_overrun_and_session_drain_body);
+void test_blackbox_queue_overrun_and_session_drain() {
+  run_blackbox_test(test_blackbox_queue_overrun_and_session_drain_body);
 }
 
 void test_blackbox_storage_stall_and_rejected_delta() {

@@ -23,6 +23,9 @@
 #define BLACKBOX_I_FRAME_INTERVAL 32  // Every 32nd frame is an I-frame
 #define BLACKBOX_FIELD_ENABLED(flags, field) ((flags) & (1 << (field)))
 
+// Samples Flight can capture ahead of the worker: 8 ms at 1 kHz.
+static constexpr uint32_t BLACKBOX_QUEUE_SIZE = 8;
+
 struct blackbox_settings_t {
   uint32_t field_flags;
   uint32_t rate; // Flight loops per sample.
@@ -39,18 +42,21 @@ static struct {
   int16_t debug[BLACKBOX_DEBUG_SIZE];
 } capture;
 
-// Flight publishes one complete sample; Blackbox releases it after encoding
-// into the existing writer FIFO. Recording == 0 means capture has stopped.
-static_assert(std::atomic<bool>::is_always_lock_free);
+// Flight publishes complete samples at head; Blackbox releases them at tail
+// after encoding into the existing writer FIFO. Both count up and wrap. All
+// queued samples belong to session_id: Flight changes the session only while
+// the queue is empty. Recording == 0 means capture has stopped.
+static_assert((BLACKBOX_QUEUE_SIZE & (BLACKBOX_QUEUE_SIZE - 1)) == 0, "head and tail wrap at 2^32");
 static_assert(std::atomic<uint32_t>::is_always_lock_free);
 static struct {
-  blackbox_t frame;
+  blackbox_t frames[BLACKBOX_QUEUE_SIZE];
   profile_t profile; // Copied once per recording, before publishing its first sample.
   uint32_t session_id;
   blackbox_settings_t settings;
-  std::atomic<bool> pending;
+  std::atomic<uint32_t> head;
+  std::atomic<uint32_t> tail;
   std::atomic<uint32_t> recording;
-} mailbox;
+} queue;
 
 // Blackbox owns the open log and its last successfully encoded frame.
 static struct {
@@ -96,12 +102,12 @@ static void blackbox_compress_output(compact_output_t *out, const float in[MOTOR
   }
 }
 
-cbor_result_t cbor_encode_compact_output_t(cbor_value_t *enc, const compact_output_t *output) {
+static cbor_result_t cbor_encode_int16_values(cbor_value_t *enc, const int16_t *values, uint32_t size) {
   cbor_result_t res = CBOR_OK;
 
-  CBOR_CHECK_ERROR(res = cbor_encode_array(enc, MOTOR_PIN_MAX));
-  for (uint32_t i = 0; i < MOTOR_PIN_MAX; i++) {
-    CBOR_CHECK_ERROR(res = cbor_encode_int16_t(enc, &output->axis[i]));
+  CBOR_CHECK_ERROR(res = cbor_encode_array(enc, size));
+  for (uint32_t i = 0; i < size; i++) {
+    CBOR_CHECK_ERROR(res = cbor_encode_int16_t(enc, &values[i]));
   }
 
   return res;
@@ -140,13 +146,15 @@ static bool compact_vec4_is_zero(const compact_vec4_t *vec) {
   return vec->axis[0] == 0 && vec->axis[1] == 0 && vec->axis[2] == 0 && vec->axis[3] == 0;
 }
 
+// Number of values up to the last nonzero one.
+static uint32_t delta_length(const int16_t *delta, uint32_t size) {
+  while (size > 0 && delta[size - 1] == 0)
+    size--;
+  return size;
+}
+
 static bool compact_output_is_zero(const compact_output_t *output) {
-  for (uint32_t i = 0; i < MOTOR_PIN_MAX; i++) {
-    if (output->axis[i] != 0) {
-      return false;
-    }
-  }
-  return true;
+  return delta_length(output->axis, MOTOR_PIN_MAX) == 0;
 }
 
 // Check if debug array has changed
@@ -224,13 +232,6 @@ static inline cbor_result_t encode_vec3_field_if_present(cbor_value_t *enc, uint
 static inline cbor_result_t encode_vec4_field_if_present(cbor_value_t *enc, uint32_t flags, blackbox_field_t field_id, const compact_vec4_t *data) {
   if (flags & (1 << field_id)) {
     return cbor_encode_compact_vec4_t(enc, data);
-  }
-  return CBOR_OK;
-}
-
-static inline cbor_result_t encode_output_field_if_present(cbor_value_t *enc, uint32_t flags, blackbox_field_t field_id, const compact_output_t *data) {
-  if (flags & (1 << field_id)) {
-    return cbor_encode_compact_output_t(enc, data);
   }
   return CBOR_OK;
 }
@@ -381,7 +382,14 @@ cbor_result_t cbor_encode_blackbox_frame(cbor_value_t *enc, const blackbox_t *cu
   CBOR_CHECK_ERROR(res = encode_vec3_field_if_present(enc, active_flags, BBOX_FIELD_ACCEL_FILTER, &source->accel_filter));
   CBOR_CHECK_ERROR(res = encode_vec3_field_if_present(enc, active_flags, BBOX_FIELD_GYRO_RAW, &source->gyro_raw));
   CBOR_CHECK_ERROR(res = encode_vec3_field_if_present(enc, active_flags, BBOX_FIELD_GYRO_FILTER, &source->gyro_filter));
-  CBOR_CHECK_ERROR(res = encode_output_field_if_present(enc, active_flags, BBOX_FIELD_OUTPUT, &source->output));
+  // P-frames end both long arrays at their last change: most crafts leave the
+  // rest of the output and debug slots unused, and decoders read missing
+  // deltas as zero.
+  const bool trim = frame_type == BLACKBOX_FRAME_P;
+  if (active_flags & (1 << BBOX_FIELD_OUTPUT)) {
+    const uint32_t size = trim ? delta_length(source->output.axis, MOTOR_PIN_MAX) : MOTOR_PIN_MAX;
+    CBOR_CHECK_ERROR(res = cbor_encode_int16_values(enc, source->output.axis, size));
+  }
   
   // CPU load needs special handling for type differences
   if (active_flags & (1 << BBOX_FIELD_CPU_LOAD)) {
@@ -413,10 +421,8 @@ cbor_result_t cbor_encode_blackbox_frame(cbor_value_t *enc, const blackbox_t *cu
   }
   // Fields follow enum order, so state comes after debug.
   if (active_flags & (1 << BBOX_FIELD_DEBUG)) {
-    CBOR_CHECK_ERROR(res = cbor_encode_array(enc, BLACKBOX_DEBUG_SIZE));
-    for (uint32_t i = 0; i < BLACKBOX_DEBUG_SIZE; i++) {
-      CBOR_CHECK_ERROR(res = cbor_encode_int16_t(enc, &source->debug[i]));
-    }
+    const uint32_t size = trim ? delta_length(source->debug, BLACKBOX_DEBUG_SIZE) : BLACKBOX_DEBUG_SIZE;
+    CBOR_CHECK_ERROR(res = cbor_encode_int16_values(enc, source->debug, size));
   }
   if (active_flags & (1 << BBOX_FIELD_STATE)) {
     const int32_t state_word = source->state;
@@ -468,10 +474,11 @@ cbor_result_t cbor_encode_blackbox_frame(cbor_value_t *enc, const blackbox_t *cu
 
 void blackbox_reset() {
   // Runs before task startup, or during ground-only erase with storage locked.
-  mailbox.session_id = 0;
-  mailbox.settings = {};
-  mailbox.pending = false;
-  mailbox.recording = 0;
+  queue.session_id = 0;
+  queue.settings = {};
+  queue.head = 0;
+  queue.tail = 0;
+  queue.recording = 0;
   capture = {};
   writer = {};
 }
@@ -554,14 +561,15 @@ static uint32_t blackbox_state_word() {
   return result;
 }
 
-// Fills the mailbox on logged passes; kept out of line so the per-pass gate
+// Fills a queue slot on logged passes; kept out of line so the per-pass gate
 // stays small.
 __attribute__((noinline)) static void blackbox_capture_frame() {
   const uint32_t field_flags = capture.settings.field_flags;
-  if (mailbox.session_id != capture.session_id) mailbox.profile = profile;
-  mailbox.session_id = capture.session_id;
-  mailbox.settings = capture.settings;
-  blackbox_t &blackbox = mailbox.frame;
+  if (queue.session_id != capture.session_id) queue.profile = profile;
+  queue.session_id = capture.session_id;
+  queue.settings = capture.settings;
+  const uint32_t head = queue.head.load(std::memory_order_relaxed);
+  blackbox_t &blackbox = queue.frames[head % BLACKBOX_QUEUE_SIZE];
   blackbox.loop = capture.sequence;
   blackbox.time = time_micros();
   if (BLACKBOX_FIELD_ENABLED(field_flags, BBOX_FIELD_POSITION)) {
@@ -688,7 +696,7 @@ __attribute__((noinline)) static void blackbox_capture_frame() {
     blackbox_compress_vec3(&blackbox.velocity, &state.velocity);
   }
 
-  mailbox.pending.store(true, std::memory_order_release);
+  queue.head.store(head + 1, std::memory_order_release);
   xTaskNotifyGive(threads[THREAD_BLACKBOX].handle);
 }
 
@@ -703,20 +711,20 @@ COLD_CODE static void blackbox_start_session() {
   capture.settings.looptime = state.looptime_autodetect;
   capture.sequence = 0;
   capture.last_loop = state.loop_counter;
-  mailbox.recording.store(capture.session_id, std::memory_order_release);
+  queue.recording.store(capture.session_id, std::memory_order_release);
   xTaskNotifyGive(threads[THREAD_BLACKBOX].handle);
 }
 
 void blackbox_capture() {
   const bool requested = (target_info.features & FEATURE_BLACKBOX) && flags.arm_state && rx_aux_on(AUX_BLACKBOX);
   if (!requested) {
-    if (mailbox.recording.load(std::memory_order_relaxed) != 0) {
-      mailbox.recording.store(0, std::memory_order_release);
+    if (queue.recording.load(std::memory_order_relaxed) != 0) {
+      queue.recording.store(0, std::memory_order_release);
       xTaskNotifyGive(threads[THREAD_BLACKBOX].handle);
     }
     return;
   }
-  if (mailbox.recording.load(std::memory_order_relaxed) == 0) {
+  if (queue.recording.load(std::memory_order_relaxed) == 0) {
     if (!flags.turtle_ready)
       blackbox_start_session();
     return;
@@ -725,12 +733,31 @@ void blackbox_capture() {
     return;
   }
   capture.last_loop = state.loop_counter;
-  // Count attempts so a busy mailbox leaves a visible sequence gap.
+  // Count attempts so a full queue leaves a visible sequence gap.
   capture.sequence++;
-  if (mailbox.pending.load(std::memory_order_acquire)) {
+  const uint32_t queued = queue.head.load(std::memory_order_relaxed) - queue.tail.load(std::memory_order_acquire);
+  // The worker reads the session's settings and profile until it has encoded
+  // the last sample, so a new session waits for an empty queue.
+  if (queued >= (queue.session_id == capture.session_id ? BLACKBOX_QUEUE_SIZE : 1)) {
     return;
   }
   blackbox_capture_frame();
+}
+
+static uint32_t blackbox_queued() {
+  return queue.head.load(std::memory_order_acquire) - queue.tail.load(std::memory_order_relaxed);
+}
+
+static void blackbox_encode_next() {
+  const uint32_t tail = queue.tail.load(std::memory_order_relaxed);
+  const blackbox_t &frame = queue.frames[tail % BLACKBOX_QUEUE_SIZE];
+  const blackbox_frame_type_t frame_type = (writer.previous.loop == 0 || frame.loop % BLACKBOX_I_FRAME_INTERVAL == 0) ?
+                                              BLACKBOX_FRAME_I : BLACKBOX_FRAME_P;
+  if (blackbox_device_write_frame(queue.settings.field_flags, &frame, &writer.previous, frame_type)) {
+    writer.previous = frame;
+  }
+  // A rejected write is a dropped frame. Keep the last successful delta base.
+  queue.tail.store(tail + 1, std::memory_order_release);
 }
 
 void blackbox_update(TickType_t &wait) {
@@ -738,11 +765,12 @@ void blackbox_update(TickType_t &wait) {
   // Keep storage progressing even when no new sample is available. Once a log
   // is open, its writer FIFO can accept samples while device I/O is busy.
   const bool storage_ready = blackbox_device_update(wait);
-  if (!mailbox.pending.load(std::memory_order_acquire)) {
+  const uint32_t queued = blackbox_queued();
+  if (queued == 0) {
     // Recheck after observing stop, in case the producer just published its
     // final sample. Finalization must follow encoding that sample.
-    if (storage_ready && writer.session_id != 0 && mailbox.recording.load(std::memory_order_acquire) != writer.session_id &&
-        !mailbox.pending.load(std::memory_order_acquire)) {
+    if (storage_ready && writer.session_id != 0 && queue.recording.load(std::memory_order_acquire) != writer.session_id &&
+        blackbox_queued() == 0) {
       blackbox_device_finish();
       writer.session_id = 0;
       wait = 0;
@@ -750,7 +778,7 @@ void blackbox_update(TickType_t &wait) {
     return;
   }
 
-  if (writer.session_id != mailbox.session_id) {
+  if (writer.session_id != queue.session_id) {
     if (!storage_ready) {
       return;
     }
@@ -760,25 +788,22 @@ void blackbox_update(TickType_t &wait) {
       wait = 0;
       return;
     }
-    if (!blackbox_device_restart(mailbox.settings.field_flags, mailbox.settings.rate, mailbox.settings.looptime, &mailbox.profile)) {
+    if (!blackbox_device_restart(queue.settings.field_flags, queue.settings.rate, queue.settings.looptime, &queue.profile)) {
       return;
     }
-    writer.session_id = mailbox.session_id;
+    writer.session_id = queue.session_id;
     writer.previous = {};
     wait = 0;
   }
 
-  const blackbox_t &frame = mailbox.frame;
-  const blackbox_frame_type_t frame_type = (writer.previous.loop == 0 || frame.loop % BLACKBOX_I_FRAME_INTERVAL == 0) ?
-                                              BLACKBOX_FRAME_I : BLACKBOX_FRAME_P;
-  if (blackbox_device_write_frame(mailbox.settings.field_flags, &frame, &writer.previous, frame_type)) {
-    writer.previous = frame;
-  }
-  // A rejected write is a dropped frame. Keep the last successful delta base.
-  mailbox.pending.store(false, std::memory_order_release);
+  // Catch up with everything captured while other workers ran. Samples that
+  // arrive meanwhile have notified the next pass, so the pass stays bounded.
+  for (uint32_t i = 0; i < queued; i++)
+    blackbox_encode_next();
+
   // An idle backend can consume the new bytes under this same ownership.
-  // Bound the pass to one sample and one extra service call; hardware waits
-  // and software continuation deadlines retain the normal yield boundary.
+  // Bound the pass to one extra service call; hardware waits and software
+  // continuation deadlines retain the normal yield boundary.
   if (wait == portMAX_DELAY)
     blackbox_device_update(wait);
 }

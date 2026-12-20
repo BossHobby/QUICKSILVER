@@ -32,6 +32,7 @@
 //        (was the raw GPS fix).
 //        add the battery (unfiltered voltage and current, consumed charge) and velocity (north, east, up
 //        estimate) fields after RX link.
+//        P-frame output and debug arrays end at the last changed value; missing values are unchanged.
 // 0.1.0: initial versioned blackbox format.
 #define BLACKBOX_VERSION MAKE_SEMVER(0, 2, 0)
 
@@ -122,8 +123,6 @@ static constexpr uint32_t BBOX_STATE_MISSION_INDEX_SHIFT = 22; // 5 bits, active
 typedef struct {
   int16_t axis[MOTOR_PIN_MAX];
 } compact_output_t;
-
-cbor_result_t cbor_encode_compact_output_t(cbor_value_t *enc, const compact_output_t *output);
 
 // Logged as int16 members so P-frames carry wrapping int16 deltas like the vectors.
 typedef struct {
