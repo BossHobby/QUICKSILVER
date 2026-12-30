@@ -52,7 +52,9 @@ static void publish_gps() {
   const float lon_scale = METERS_PER_DEGREE_LAT * cosf(ORIGIN.lat * 1e-7f * DEGTORAD);
   state.gps_coord.lat = ORIGIN.lat + (int32_t)lrintf(reported.position.north / METERS_PER_DEGREE_LAT * 1e7f);
   state.gps_coord.lon = ORIGIN.lon + (int32_t)lrintf(reported.position.east / lon_scale * 1e7f);
-  state.gps_velocity.north = reported.velocity.north;
+  // A live receiver's velocity never repeats; one that does is frozen.
+  const float jitter = scripted_index % 2 ? 0.002f : -0.002f;
+  state.gps_velocity.north = reported.velocity.north + jitter;
   state.gps_velocity.east = reported.velocity.east;
   state.gps_speed = vec2_magnitude(reported.velocity);
   state.gps_last_update_ms = time_millis();
@@ -789,6 +791,24 @@ static void test_rth_steers_imu_heading_for_ten_seconds_after_gps_loss() {
   step(8500);
   TEST_ASSERT_EQUAL(WING_NAV_LOITER_BANK, state.wing_nav_state);
   TEST_ASSERT_FLOAT_WITHIN(0.1f, 20.0f, roll_command_deg());
+}
+
+static void test_rth_returns_on_distrusted_gps() {
+  fly_north_of_home(200.0f);
+  set_gps(200.0f, 0.0f, -15.0f, 0.0f);
+  state.aux_active |= 1U << AUX_RETURN_TO_HOME;
+  step(1000);
+  TEST_ASSERT_EQUAL(WING_NAV_RTH_RETURN, state.wing_nav_state);
+
+  // The accelerometer shows a speed change GPS does not: an attitude error,
+  // as after a long slow turn. The receiver is right, and still leads home.
+  state.heading_confidence = 1.0f;
+  state.accel_raw = {{0.0f, -0.5f, 1.0f}};
+  step(1500);
+  state.accel_raw = {{0.0f, 0.0f, 1.0f}};
+  TEST_ASSERT_FALSE(flags.gps_valid);
+  TEST_ASSERT_TRUE(flags.gps_usable);
+  TEST_ASSERT_EQUAL(WING_NAV_RTH_RETURN, state.wing_nav_state);
 }
 
 static void test_rth_banks_at_once_without_heading_confidence() {
@@ -2351,6 +2371,7 @@ void run_wing_navigation_tests() {
   RUN_TEST(test_rth_latches_altitude_when_baro_first_becomes_valid);
   RUN_TEST(test_rth_without_home_loiters_in_place);
   RUN_TEST(test_rth_steers_imu_heading_for_ten_seconds_after_gps_loss);
+  RUN_TEST(test_rth_returns_on_distrusted_gps);
   RUN_TEST(test_rth_banks_at_once_without_heading_confidence);
   RUN_TEST(test_failsafe_rth_keeps_outputs_and_returns_control);
   RUN_TEST(test_failsafe_rth_continues_on_switch_after_recovery);

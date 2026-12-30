@@ -91,14 +91,14 @@ wing_nav_command_t wing_nav_command;
 
 static struct {
   nav_request_t request;     // previous update's request; a new one latches its own altitude target
-  float speed;               // horizontal speed of the estimated velocity, m/s, updated while GPS is valid
+  float speed;               // horizontal speed of the estimated velocity, m/s, updated while GPS is usable
   uint32_t flying_ms;        // latest update that showed flight, or had no GPS lock to show a landing
-  uint32_t gps_valid_ms;     // latest armed update with flags.gps_valid
+  uint32_t gps_usable_ms;    // latest armed update with flags.gps_usable, which keeps the home bearing current
   uint32_t gps_lost_ms;      // start of the IMU-heading return
   uint32_t descend_ms;       // start of the failsafe glide
   uint32_t waypoint_hold_ms; // start of circling a waypoint for its hold time
   float airspeed_throttle;   // throttle added to regain the cruise airspeed
-  bool gps_seen;             // flags.gps_valid was seen since arming
+  bool gps_seen;             // flags.gps_usable was seen since arming
   bool mission_held;         // mission switch on since before navigation was available, other than through a finished launch
   bool mission_requested;    // the switches requested the mission in the latest update
 } nav;
@@ -587,14 +587,22 @@ static nav_request_t nav_request(uint32_t now_ms) {
       return NAV_REQUEST_LOITER;
     route_begin_leg(false, false);
   }
-  // Without GPS neither can be followed; return on the IMU heading, at the
-  // RTH altitude, until it recovers.
+  // Without a trusted position neither can be followed; return, at the RTH
+  // altitude, until it recovers.
   return flags.gps_valid ? NAV_REQUEST_MISSION : NAV_REQUEST_RTH;
 }
 
 // The request flies home: RTH or failsafe with a home latched.
 static bool nav_returning(nav_request_t request) {
   return request != NAV_REQUEST_LOITER && flags.home_valid;
+}
+
+// RTH and failsafe fly home on any usable position: far out tens of meters
+// hardly turn the bearing, and not returning ends in a glide to the ground.
+// Every other request, and either without a home, needs a trusted one.
+static bool nav_gps_ok(nav_request_t request) {
+  const bool home = (request == NAV_REQUEST_RTH || request == NAV_REQUEST_FAILSAFE) && flags.home_valid;
+  return home ? flags.gps_usable : flags.gps_valid;
 }
 
 static wing_nav_state_t nav_next_state(nav_request_t request, uint32_t now_ms) {
@@ -605,11 +613,11 @@ static wing_nav_state_t nav_next_state(nav_request_t request, uint32_t now_ms) {
   // resumes the return. After a longer glide the recovered GPS has to show
   // ground speed: the glide may have ended on ground far from launch level,
   // where the motor stays off until the pilot recovers control.
-  const bool gps_flying = flags.gps_valid && state.gps_speed >= WING_FLYING_MIN_SPEED;
+  const bool gps_flying = nav_gps_ok(request) && state.gps_speed >= WING_FLYING_MIN_SPEED;
   if (request == NAV_REQUEST_FAILSAFE && previous == WING_NAV_DESCEND && now_ms - nav.descend_ms >= DESCEND_LATCH_MS && !gps_flying)
     return WING_NAV_DESCEND;
   const bool returning = nav_returning(request);
-  if (flags.gps_valid) {
+  if (nav_gps_ok(request)) {
     if (request == NAV_REQUEST_MISSION) {
       if (route == ROUTE_TAKEOFF)
         return WING_NAV_MISSION_TAKEOFF;
@@ -636,9 +644,9 @@ static wing_nav_state_t nav_next_state(nav_request_t request, uint32_t now_ms) {
     }
     const bool pilot_flown = previous == WING_NAV_INACTIVE || previous == WING_NAV_LOITER ||
                              previous == WING_NAV_CRUISE_STEER || previous == WING_NAV_CRUISE;
-    if (pilot_flown && nav.gps_seen && now_ms - nav.gps_valid_ms < RTH_HEADING_TIMEOUT_MS &&
+    if (pilot_flown && nav.gps_seen && now_ms - nav.gps_usable_ms < RTH_HEADING_TIMEOUT_MS &&
         state.home_distance > profile.navigation.loiter_radius) {
-      nav.gps_lost_ms = nav.gps_valid_ms;
+      nav.gps_lost_ms = nav.gps_usable_ms;
       return WING_NAV_RTH_HEADING;
     }
     if (previous == WING_NAV_RTH_HEADING && now_ms - nav.gps_lost_ms < RTH_HEADING_TIMEOUT_MS)
@@ -647,7 +655,7 @@ static wing_nav_state_t nav_next_state(nav_request_t request, uint32_t now_ms) {
   // A failsafe return circling home keeps its powered bank turn through a GPS
   // dip, for as long as a return would fly on the IMU heading, before gliding.
   const bool circling = previous == WING_NAV_RTH_HOME || previous == WING_NAV_LOITER_BANK;
-  if (circling && nav.gps_seen && now_ms - nav.gps_valid_ms < RTH_HEADING_TIMEOUT_MS)
+  if (circling && nav.gps_seen && now_ms - nav.gps_usable_ms < RTH_HEADING_TIMEOUT_MS)
     return WING_NAV_LOITER_BANK;
   return request == NAV_REQUEST_FAILSAFE ? WING_NAV_DESCEND : WING_NAV_LOITER_BANK;
 }
@@ -874,9 +882,9 @@ void nav_update_wing(float dt) {
   nav.request = request;
   // Set again by the climb angle of an active pass.
   flags.nav_target_altitude_valid = false;
-  if (flags.arm_state && flags.gps_valid) {
+  if (flags.arm_state && flags.gps_usable) {
     nav.gps_seen = true;
-    nav.gps_valid_ms = now_ms;
+    nav.gps_usable_ms = now_ms;
     nav.speed = vec2_magnitude(vec3_horizontal(state.velocity));
   }
   flags.mission_engaged = false;
