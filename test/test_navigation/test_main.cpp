@@ -3151,6 +3151,50 @@ void test_navigation_speed_check_waits_for_flight(void) {
   TEST_ASSERT_FLOAT_WITHIN(0.01f, 1.0f, state.gps_trust);
 }
 
+// Circle for 20 s at 50 km/h with the acceleration of a 45 degree bank. The
+// accelerometer reads it times accel_scale and GPS the velocity times
+// gps_scale; frozen, GPS repeats its first sample.
+static void fly_circle(float accel_scale, float gps_scale, bool frozen) {
+  static constexpr float SPEED = 14.0f;
+  static constexpr float TURN_RATE = 0.7f; // rad/s
+  navigation_test_setup();
+  time_test_set_us(1000000);
+  flags.arm_state = 1;
+  flags.in_air = 1;
+  state.heading_confidence = 1.0f;
+  state.gps_horizontal_accuracy = 1.0f;
+  state.gps_speed_accuracy = 0.2f;
+  state.throttle = 0.5f; // past the launch's ground effect within seconds
+  for (int i = 0; i < 2000; i++) {
+    time_test_advance_us(10000);
+    const float angle = TURN_RATE * i * 0.01f;
+    // Level and pointing north, body left is west and back is south.
+    const float accel = accel_scale * SPEED * TURN_RATE / GRAVITY;
+    state.accel_raw = {{-accel * cosf(angle), accel * sinf(angle), ACC_1G}};
+    if (i % 10 == 0 && !(frozen && i > 0)) {
+      state.gps_velocity = {{gps_scale * SPEED * cosf(angle), gps_scale * SPEED * sinf(angle), 0.0f}};
+      state.gps_coord.lat = (int32_t)(SPEED / TURN_RATE * sinf(angle) * GPS_DEG_10M * 0.1f);
+      state.gps_coord.lon = (int32_t)(-SPEED / TURN_RATE * cosf(angle) * GPS_DEG_10M * 0.1f);
+    }
+    if (i % 10 == 0)
+      state.gps_last_update_ms = time_millis();
+    nav_update();
+  }
+}
+
+// A tilt error that grows with the bank puts the accelerometer's speed change
+// off by a share of the turn; the receiver is still right.
+void test_navigation_speed_check_allows_a_share_of_the_turn(void) {
+  fly_circle(1.15f, 1.0f, false);
+  TEST_ASSERT_TRUE(state.gps_trust > 0.8f);
+  TEST_ASSERT_TRUE(flags.gps_valid);
+  // A receiver that reports half the speed, or stops updating, is not.
+  fly_circle(1.0f, 0.5f, false);
+  TEST_ASSERT_FALSE(flags.gps_valid);
+  fly_circle(1.0f, 1.0f, true);
+  TEST_ASSERT_FALSE(flags.gps_valid);
+}
+
 // When along-track tilt saturates max_angle (e.g. strong headwind) with
 // proportional demand below the limit, cross-track error must still trim.
 void test_navigation_saturated_velocity_trims_cross_track(void) {
@@ -3417,6 +3461,7 @@ int main() {
   RUN_TEST(test_navigation_dive_takeover_keeps_learned_hover);
   RUN_TEST(test_navigation_gps_glitch_does_not_inflate_trust);
   RUN_TEST(test_navigation_speed_check_waits_for_flight);
+  RUN_TEST(test_navigation_speed_check_allows_a_share_of_the_turn);
   RUN_TEST(test_navigation_saturated_velocity_trims_cross_track);
   RUN_TEST(test_navigation_poshold_requires_sensors_for_guided_commands);
   RUN_TEST(test_navigation_takeoff_stick_abort_revokes_guided_authority);

@@ -80,6 +80,11 @@ static constexpr float GPS_HORIZONTAL_ACCURACY_FULL = 2.0f; // meters
 static constexpr float GPS_POSITION_ACCURACY_MIN = 1.0f; // meters
 static constexpr float GPS_SPEED_CHECK_TIME = 2.0f;      // seconds
 static constexpr float GPS_SPEED_CHECK_MIN = 1.0f;       // m/s
+// The accelerometer's change is off by a share of its own size too: a wing's
+// bank reads a few degrees steep in slow turns, an error that grows with the
+// turn. Flown, that alone took all trust from a good receiver 17 times in 23
+// minutes of circling at 50 km/h, and ended a mission.
+static constexpr float GPS_SPEED_CHECK_SHARE = 0.05f;
 static constexpr float GPS_SPEED_GATE = 3.0f;
 static constexpr float GPS_CONSISTENCY_TIME = 2.0f;      // seconds
 static constexpr float GPS_CONSISTENT = 1.0f;
@@ -825,7 +830,8 @@ static void nav_observe_heading(const float inertial[2], const float gps[2], flo
 }
 
 // How far the size of the GPS velocity change over GPS_SPEED_CHECK_TIME
-// differs from the accelerometer's, in multiples of the GPS speed accuracy.
+// differs from the accelerometer's, in multiples of the GPS speed accuracy
+// and a share of the change itself.
 // The heading turned by corrected since the previous sample.
 static float nav_check_speed(const float inertial[2], const float gps[2], float corrected, float sample_dt, bool checked) {
   auto &check = estimate.speed_check;
@@ -843,7 +849,8 @@ static float nav_check_speed(const float inertial[2], const float gps[2], float 
   const float inertial_change = sqrtf(check.inertial[0] * check.inertial[0] + check.inertial[1] * check.inertial[1]);
   const float gps_change = sqrtf(check.gps[0] * check.gps[0] + check.gps[1] * check.gps[1]);
   const float mismatch = fabsf(inertial_change - gps_change);
-  return mismatch / MAX(2.0f * state.gps_speed_accuracy, GPS_SPEED_CHECK_MIN);
+  const float allowed = MAX(2.0f * state.gps_speed_accuracy, GPS_SPEED_CHECK_MIN) + GPS_SPEED_CHECK_SHARE * MAX(inertial_change, gps_change);
+  return mismatch / allowed;
 }
 
 // Grade GPS by the larger of the normalized innovations of a sample.
