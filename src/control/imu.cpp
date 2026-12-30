@@ -81,6 +81,13 @@ static constexpr float GPS_ACCEL_MAX_SPEED_ACCURACY = 0.5f; // m/s
 // Slower through the air, its direction is too uncertain to take the
 // acceleration along it.
 static constexpr float PATH_ACCEL_MIN_SPEED = 3.0f; // m/s
+// The angle of attack is taken from the climb rate above this airspeed and
+// with this much of gravity on body up, and its sine kept to the -5 to 20
+// degrees a wing flies at.
+static constexpr float AOA_MIN_SPEED = 5.0f;   // m/s
+static constexpr float AOA_MIN_UPRIGHT = 0.3f; // of 1 g
+static constexpr float AOA_SIN_MIN = -0.087f;
+static constexpr float AOA_SIN_MAX = 0.342f;
 #else
 #define GPS_HEADING_ROLL_LIMIT 10.0f // degrees
 #endif
@@ -374,11 +381,33 @@ void imu_init() {
 }
 
 #ifdef VEHICLE_WING
+// Cosine and sine of the angle of attack: the shares of the airspeed along
+// the nose and toward body down. The climb rate over the airspeed is the
+// flight path's angle above the horizon, the gravity estimate has the nose's,
+// and the angle of attack is what lies between them in the plane of the nose
+// and body up.
+static vec2_t imu_angle_of_attack() {
+  const vec3_t up = state.GEstG * (1.0f / ACC_1G);
+  // The sine of the nose's angle above the horizon, and how much of earth up
+  // lies in that plane: the cosine of the bank.
+  const float nose = -up.pitch;
+  const float upright = sqrtf(nose * nose + up.yaw * up.yaw);
+  if (state.airspeed < AOA_MIN_SPEED || up.yaw < AOA_MIN_UPRIGHT)
+    return {{1.0f, 0.0f}};
+  const float climb = constrain(state.velocity.up / (state.airspeed * upright), -1.0f, 1.0f);
+  const float sine = (nose * sqrtf(1.0f - climb * climb) - up.yaw * climb) / upright;
+  const float limited = constrain(sine, AOA_SIN_MIN, AOA_SIN_MAX);
+  return {{sqrtf(1.0f - limited * limited), limited}};
+}
+
 // The accelerometer measures gravity plus motion. A wing flying along its nose
 // at airspeed V and turning at the body rates reads their cross product on top
 // of gravity; in a coordinated turn that keeps the whole load on body up, so
 // the gravity estimate levels. Body rates and the airspeed estimate give this
 // acceleration without a heading, which GPS course biases by the crab angle.
+// The air meets the wing from below the nose by the angle of attack. Taken
+// along the nose instead, part of a slow turn's acceleration read as tilt:
+// over a degree in a 35 degree bank at 50 km/h and 10 degrees.
 //
 // Speeding up or slowing down along the flight path reads as tilt too: a
 // throttle cut's drag deceleration pitched the estimate about 10 degrees nose
@@ -392,12 +421,16 @@ static vec3_t imu_gravity_reference(vec3_t accel) {
   if (!flags.in_air || in_hand)
     return accel;
 
-  // Legacy body axes are {left, back, up}; rates are positive right yaw and
-  // nose-down pitch. Turning right adds a rightward acceleration, and pulling
-  // the nose up adds load along body up.
-  const float scale = state.airspeed * (ACC_1G / GRAVITY);
-  accel.roll += scale * state.gyro.yaw;
-  accel.yaw += scale * state.gyro.pitch;
+  // Legacy body axes are {left, back, up}; rates are positive right roll,
+  // right yaw and nose-down pitch. Turning right adds a rightward
+  // acceleration, and pulling the nose up adds load along body up. The
+  // airspeed's share toward body down adds the rest of the cross product.
+  const vec2_t angle_of_attack = imu_angle_of_attack();
+  const float forward = state.airspeed * angle_of_attack.axis[0] * (ACC_1G / GRAVITY);
+  const float down = state.airspeed * angle_of_attack.axis[1] * (ACC_1G / GRAVITY);
+  accel.roll += forward * state.gyro.yaw - down * state.gyro.roll;
+  accel.pitch -= down * state.gyro.pitch;
+  accel.yaw += forward * state.gyro.pitch;
 
   if (state.gps_speed_accuracy > GPS_ACCEL_MAX_SPEED_ACCURACY)
     return accel;

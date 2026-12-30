@@ -274,12 +274,13 @@ static void test_loiter_banks_without_gps_and_recenters_on_recovery() {
   TEST_ASSERT_FLOAT_WITHIN(0.5f, expected, roll_command_deg());
 }
 
-// Turn for 20 s at the given bank and body rates with the accelerometer reading
-// accel_raw, airborne at the cruise speed. Returns the angle between the
-// gravity estimate level control uses and true gravity at the end, in degrees.
-static float turn_gravity_error_deg(float bank, vec3_t gyro, vec3_t accel_raw) {
+// Turn for 20 s from the given gravity in body axes at the body rates with the
+// accelerometer reading accel_raw, airborne at the cruise speed. Returns the
+// angle between the gravity estimate level control uses and true gravity at
+// the end, in degrees.
+static float turn_gravity_error_deg(vec3_t gravity, vec3_t gyro, vec3_t accel_raw) {
   state.looptime_autodetect = 1000;
-  state.accel_raw = {{sinf(bank), 0, cosf(bank)}};
+  state.accel_raw = gravity;
   imu_init();
   imu_test_attitude_init();
   flags.arm_state = 1;
@@ -294,18 +295,20 @@ static float turn_gravity_error_deg(float bank, vec3_t gyro, vec3_t accel_raw) {
     time_test_advance_us(1000);
     imu_calc();
   }
-  const vec3_t gravity = {{sinf(bank), 0, cosf(bank)}};
   return acosf(constrain(vec3_dot(state.GEstG, gravity), -1.0f, 1.0f)) * RADTODEG;
 }
 
-// A coordinated right turn at 35 degrees bank and 20 m/s, with no GPS and no
-// trusted heading: the accelerometer reads the whole load along body up.
-static float coordinated_turn_gravity_error_deg() {
+// A coordinated level right turn at 35 degrees bank and the given airspeed
+// and angle of attack, with no GPS and no trusted heading: the accelerometer
+// reads the whole load across the flight path, the nose above it.
+static float coordinated_turn_gravity_error_deg(float airspeed = 20.0f, float angle_of_attack = 0.0f) {
   const float bank = 35.0f * DEGTORAD;
-  profile.navigation.cruise_speed = 20.0f;
-  const float turn_rate = 9.80665f * tanf(bank) / profile.navigation.cruise_speed;
-  const vec3_t gyro = {{0, -turn_rate * sinf(bank), turn_rate * cosf(bank)}};
-  return turn_gravity_error_deg(bank, gyro, (vec3_t){{0, 0, 1.0f / cosf(bank)}});
+  const float c = cosf(angle_of_attack), s = sinf(angle_of_attack);
+  profile.navigation.cruise_speed = airspeed;
+  const float turn_rate = 9.80665f * tanf(bank) / airspeed;
+  const vec3_t gravity = {{sinf(bank), -s * cosf(bank), c * cosf(bank)}};
+  const vec3_t gyro = {{-s * turn_rate * cosf(bank), -turn_rate * sinf(bank), c * turn_rate * cosf(bank)}};
+  return turn_gravity_error_deg(gravity, gyro, (vec3_t){{0, -s / cosf(bank), c / cosf(bank)}});
 }
 
 static void test_turn_acceleration_keeps_imu_attitude() {
@@ -313,9 +316,14 @@ static void test_turn_acceleration_keeps_imu_attitude() {
   // Held level for a throw and turned on the spot, the wing reads only gravity.
   flags.wing_launch_available = true;
   state.wing_launch_state = WING_LAUNCH_WAIT;
-  TEST_ASSERT_TRUE(turn_gravity_error_deg(0.0f, (vec3_t){{0, 0, 0.3f}}, (vec3_t){{0, 0, 1.0f}}) < 1.0f);
+  TEST_ASSERT_TRUE(turn_gravity_error_deg((vec3_t){{0, 0, 1.0f}}, (vec3_t){{0, 0, 0.3f}}, (vec3_t){{0, 0, 1.0f}}) < 1.0f);
   // Uncompensated, the coordinated turn levels the estimate.
   TEST_ASSERT_TRUE(coordinated_turn_gravity_error_deg() > 10.0f);
+}
+
+static void test_slow_turn_keeps_imu_attitude_at_angle_of_attack() {
+  // Circling at 50 km/h the nose is well above the flight path.
+  TEST_ASSERT_TRUE(coordinated_turn_gravity_error_deg(14.0f, 10.0f * DEGTORAD) < 0.5f);
 }
 
 static void test_loiter_runs_without_configured_gps() {
@@ -2318,6 +2326,7 @@ void run_wing_navigation_tests() {
   RUN_TEST(test_loiter_banks_without_gps_and_recenters_on_recovery);
   RUN_TEST(test_loiter_runs_without_configured_gps);
   RUN_TEST(test_turn_acceleration_keeps_imu_attitude);
+  RUN_TEST(test_slow_turn_keeps_imu_attitude_at_angle_of_attack);
   RUN_TEST(test_loiter_yields_to_failsafe_and_disarm);
   RUN_TEST(test_loiter_waits_for_autolaunch);
   RUN_TEST(test_loiter_holds_entry_altitude);
