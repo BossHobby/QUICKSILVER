@@ -854,6 +854,38 @@ static void test_pid_integral_stays_on_its_surface_in_turns() {
   TEST_ASSERT_FLOAT_WITHIN(0.0001f, trim.pitch, state.pid_i_term.pitch);
   TEST_ASSERT_FLOAT_WITHIN(0.0001f, 0.0f, state.pid_i_term.yaw);
 }
+
+// Roll integral after a second of this rate command and error, from a trim
+// of 0.2 held before it.
+static float roll_integral_after_command(float setpoint, float error) {
+  arm();
+  flags.in_air = 1;
+  profile.pid.pid_rates[0].ki = (vec3_t){{100.0f, 100.0f, 0.0f}};
+  profile.pid.pid_rates[0].kff = {}; // a saturated output would stop the integral by itself
+  state.looptime = 0.000125f;
+  state.looptime_autodetect = 125.0f;
+  pid_init(); // the relax filter settles on the command within the second
+  state.setpoint = {};
+  state.error = (vec3_t){{0.1f, 0.0f, 0.0f}};
+  for (unsigned i = 0; i < 20000 && state.pid_i_term.roll < 0.2f; i++)
+    pid_calc();
+  TEST_ASSERT_FLOAT_WITHIN(0.01f, 0.2f, state.pid_i_term.roll);
+  state.setpoint.roll = setpoint;
+  state.error.roll = error;
+  for (float t = 0.0f; t < 1.0f; t += state.looptime)
+    pid_calc();
+  return state.pid_i_term.roll;
+}
+
+static void test_integral_does_not_grow_on_a_commanded_rate() {
+  TEST_ASSERT_TRUE(roll_integral_after_command(0.0f, 0.05f) > 0.25f);
+  TEST_ASSERT_FLOAT_WITHIN(0.01f, 0.2f, roll_integral_after_command(120.0f * DEGTORAD, 0.05f));
+}
+
+static void test_integral_unwinds_on_a_commanded_rate() {
+  TEST_ASSERT_TRUE(roll_integral_after_command(-120.0f * DEGTORAD, -0.05f) < 0.17f);
+}
+
 static void test_autotrim_captures_integral_correction_before_reset() {
   arm();
   state.aux_active |= (1U << AUX_ACROMODE);
@@ -1189,6 +1221,8 @@ int main() {
   RUN_TEST(test_pwm_shared_rate_validation);
   RUN_TEST(test_gliding_retains_airborne_state_and_motor_cutoff);
   RUN_TEST(test_autotrim_requires_switch_and_averages_applied_surfaces_once);
+  RUN_TEST(test_integral_does_not_grow_on_a_commanded_rate);
+  RUN_TEST(test_integral_unwinds_on_a_commanded_rate);
   RUN_TEST(test_autotrim_captures_integral_correction_before_reset);
   RUN_TEST(test_autotrim_cancel_during_capture_and_on_early_disarm);
   RUN_TEST(test_autotrim_saves_on_disarm_with_switch_on);

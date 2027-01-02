@@ -28,7 +28,13 @@ static constexpr vec3_t out_limit = {{0.8f, 0.8f, 0.6f}};
 #endif
 
 // limit of integral term (abs)
+#ifdef VEHICLE_WING
+static constexpr vec3_t integral_limit = {{0.5f, 0.5f, 0.6f}};
+// Roll or pitch rate command, rad/s, at which the integral stops growing.
+static constexpr float ITERM_HOLD_RATE = 100.0f * DEGTORAD;
+#else
 static constexpr vec3_t integral_limit = {{0.8f, 0.8f, 0.6f}};
+#endif
 
 // PID scaling factors - pre-computed reciprocals for kp, ki, kd
 // These divisions are guaranteed to be evaluated at compile-time
@@ -136,6 +142,14 @@ static inline vec3_t pid_compute_iterm_windup_vec(const vec3_t *pid_output) {
 #endif
     const float hpf_setpoint = fabsf(state.setpoint.axis[x] - relax_filter[x].step(state.setpoint.axis[x]));
     windup.axis[x] = MAX(1.0f - hpf_setpoint / (x < 2 ? RELAX_FACTOR : RELAX_FACTOR_YAW), 0.0f);
+#endif
+#ifdef VEHICLE_WING
+    // A surface often cannot reach a commanded rate, above all in slow flight.
+    // The integral is a trim: grown on that error it would keep pitching or
+    // rolling the wing once the stick centers or the airspeed rises. Only the
+    // growth is held back, so a trim that no longer fits always unwinds.
+    if (x < 2 && error * ierror.axis[x] > 0.0f)
+      windup.axis[x] *= MAX(1.0f - fabsf(state.setpoint.axis[x]) / ITERM_HOLD_RATE, 0.0f);
 #endif
   }
 
