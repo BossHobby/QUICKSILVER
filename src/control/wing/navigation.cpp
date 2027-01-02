@@ -37,6 +37,7 @@ static constexpr float ALT_MAX_DIVE_ANGLE = 15.0f * DEGTORAD;
 // Airspeed hold.
 static constexpr float AIRSPEED_THROTTLE_KI = 0.005f; // throttle per second for each m/s below the cruise speed
 static constexpr float AIRSPEED_THROTTLE_MAX = 0.2f;  // most throttle it adds
+static constexpr float CLIMB_THROTTLE_FADE = 0.25f;   // share of the cruise speed above it that ends the climb feed-forward
 
 // Cruise.
 static constexpr uint32_t CRUISE_LOCK_DELAY_MS = 500; // centered roll and yaw before the course locks, as in ArduPlane
@@ -861,6 +862,20 @@ static float airspeed_throttle(wing_nav_state_t next, float dt) {
   return nav.airspeed_throttle;
 }
 
+// Throttle fed forward for the climb demand. The demand also carries the pitch
+// trim of the altitude loop, and a craft may need less throttle per degree, so
+// above the cruise speed a climb's share fades out: the excess speed already
+// pays for the climb. It never goes below the cruise throttle, so an airspeed
+// reading high cannot starve level flight. A dive's reduction stays whole.
+static float climb_throttle(float throttle_climb) {
+  const float cruise_speed = profile.navigation.cruise_speed;
+  const float throttle = WING_THROTTLE_PER_CLIMB_DEG * throttle_climb * RADTODEG;
+  if (throttle <= 0.0f || !flags.wind_valid || cruise_speed <= 0.0f)
+    return throttle;
+  const float excess = state.airspeed / cruise_speed - 1.0f;
+  return throttle * constrain(1.0f - excess / CLIMB_THROTTLE_FADE, 0.0f, 1.0f);
+}
+
 void nav_update_wing(float dt) {
   const uint32_t now_ms = time_millis();
   const nav_request_t request = nav_request(now_ms);
@@ -926,8 +941,7 @@ void nav_update_wing(float dt) {
   // Attitude pitch targets are positive nose-down. Navigation limits the
   // climb angle at low airspeed while throttle still follows the climb demand.
   wing_nav_command.pitch = slew(wing_nav_command.pitch, -climb_angle, PITCH_SLEW_RATE * dt);
-  const float climb_throttle = profile.navigation.cruise_throttle + WING_THROTTLE_PER_CLIMB_DEG * throttle_climb * RADTODEG;
-  const float throttle = constrain(climb_throttle + airspeed_throttle(next, dt), 0.0f, 1.0f);
+  const float throttle = constrain(profile.navigation.cruise_throttle + climb_throttle(throttle_climb) + airspeed_throttle(next, dt), 0.0f, 1.0f);
   wing_nav_command.throttle = next == WING_NAV_DESCEND ? 0.0f : slew(wing_nav_command.throttle, throttle, THROTTLE_SLEW_RATE * dt);
 
   blackbox_set_debug(BBOX_DEBUG_NAVIGATION, 4, state.wing_nav_state);

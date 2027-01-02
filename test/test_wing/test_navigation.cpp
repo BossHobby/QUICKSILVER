@@ -511,6 +511,33 @@ static void test_airspeed_above_cruise_takes_no_throttle() {
   TEST_ASSERT_FLOAT_WITHIN(0.01f, profile.navigation.cruise_throttle, level_circle_throttle(12.0f));
 }
 
+// Circle at 15 m/s below the loiter altitude with the whole climb demanded.
+// Returns the throttle above cruise that navigation commands.
+static float climbing_circle_throttle(float cruise_speed) {
+  state.looptime = 0.01f;
+  fly(1U << AUX_LOITER);
+  // Set in the air: on the ground the last flight's learned speed moves it.
+  profile.navigation.cruise_speed = cruise_speed;
+  scripted_altitude = 50.0f;
+  step(100);
+  scripted_climb = -1.5f;
+  fly_loiter_circle(profile.navigation.loiter_radius);
+  state.gyro.yaw = 15.0f / profile.navigation.loiter_radius;
+  step(60000);
+  TEST_ASSERT_TRUE(flags.wind_valid);
+  TEST_ASSERT_FLOAT_WITHIN(0.5f, 15.0f, state.airspeed);
+  return wing_nav_command.throttle - profile.navigation.cruise_throttle;
+}
+
+static void test_climb_throttle_fades_out_above_cruise_speed() {
+  // 20 degrees of climb ask for 0.7. Half way through the fade, half of it.
+  TEST_ASSERT_FLOAT_WITHIN(0.05f, 0.35f, climbing_circle_throttle(15.0f / 1.125f));
+}
+
+static void test_climb_well_above_cruise_speed_flies_cruise_throttle() {
+  TEST_ASSERT_FLOAT_WITHIN(0.01f, 0.0f, climbing_circle_throttle(15.0f / 1.3f));
+}
+
 static void test_airspeed_throttle_ends_with_the_wind_estimate() {
   level_circle_throttle(18.0f);
   // Straight and level without fixes: the wind no longer gives the airspeed.
@@ -2356,6 +2383,8 @@ void run_wing_navigation_tests() {
   RUN_TEST(test_climb_pitches_part_way_between_the_speed_limits);
   RUN_TEST(test_airspeed_below_cruise_adds_throttle_up_to_its_limit);
   RUN_TEST(test_airspeed_above_cruise_takes_no_throttle);
+  RUN_TEST(test_climb_throttle_fades_out_above_cruise_speed);
+  RUN_TEST(test_climb_well_above_cruise_speed_flies_cruise_throttle);
   RUN_TEST(test_airspeed_throttle_ends_with_the_wind_estimate);
   RUN_TEST(test_loiter_levels_pitch_when_baro_goes_stale);
   RUN_TEST(test_failsafe_drops_without_failsafe_rth);
