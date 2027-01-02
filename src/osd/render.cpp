@@ -2193,7 +2193,7 @@ TickType_t osd_display() {
 
     osd_menu_select(2, 8, "MAX BANK DEG");
     if (osd_menu_select_float(21, 8, nav->max_bank_angle, 5, 0)) {
-      nav->max_bank_angle = osd_menu_adjust_float(nav->max_bank_angle, 1, 0, 40);
+      nav->max_bank_angle = osd_menu_adjust_float(nav->max_bank_angle, 1, 0, 45);
     }
 
     osd_menu_select(2, 9, "LOITER RADIUS M");

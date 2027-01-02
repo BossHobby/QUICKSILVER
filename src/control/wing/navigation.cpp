@@ -19,7 +19,7 @@ static constexpr float L1_DAMPING = 0.75f;
 static constexpr float LOITER_CENTER_MIN_SPEED = 3.0f; // m/s, slower GPS course does not orient the circle
 static constexpr float FALLBACK_BANK = 20.0f * DEGTORAD; // circling without a position to steer by
 // degrees; caps sustained navigation bank for stall margin and airframe load.
-static constexpr float MAX_BANK_LIMIT = 40.0f;
+static constexpr float MAX_BANK_LIMIT = 45.0f;
 
 // How fast the commands move to their targets.
 static constexpr float BANK_SLEW_RATE = 45.0f * DEGTORAD;  // rad/s

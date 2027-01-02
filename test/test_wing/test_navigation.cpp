@@ -252,12 +252,12 @@ static void test_loiter_caps_configured_bank() {
   profile.navigation.max_bank_angle = 60.0f;
   fly(1U << AUX_LOITER);
   for (int north = 40; north <= 200; north += 40) {
-    set_gps((float)north, 0.0f, 15.0f, 0.0f);
+    set_gps((float)north, 0.0f, 20.0f, 0.0f);
     step(100);
   }
   step(1000);
-  // Steeper sustained turns exceed the IMU's gravity-correction limit.
-  TEST_ASSERT_FLOAT_WITHIN(0.1f, 40.0f, roll_command_deg());
+  // The limit keeps stall margin and bounds the airframe load.
+  TEST_ASSERT_FLOAT_WITHIN(0.1f, 45.0f, roll_command_deg());
 }
 
 static void test_loiter_banks_without_gps_and_recenters_on_recovery() {
@@ -300,11 +300,10 @@ static float turn_gravity_error_deg(vec3_t gravity, vec3_t gyro, vec3_t accel_ra
   return acosf(constrain(vec3_dot(state.GEstG, gravity), -1.0f, 1.0f)) * RADTODEG;
 }
 
-// A coordinated level right turn at 35 degrees bank and the given airspeed
-// and angle of attack, with no GPS and no trusted heading: the accelerometer
+// A coordinated level right turn at the given airspeed, angle of attack and
+// bank, with no GPS and no trusted heading: the accelerometer
 // reads the whole load across the flight path, the nose above it.
-static float coordinated_turn_gravity_error_deg(float airspeed = 20.0f, float angle_of_attack = 0.0f) {
-  const float bank = 35.0f * DEGTORAD;
+static float coordinated_turn_gravity_error_deg(float airspeed = 20.0f, float angle_of_attack = 0.0f, float bank = 35.0f * DEGTORAD) {
   const float c = cosf(angle_of_attack), s = sinf(angle_of_attack);
   profile.navigation.cruise_speed = airspeed;
   const float turn_rate = 9.80665f * tanf(bank) / airspeed;
@@ -321,6 +320,11 @@ static void test_turn_acceleration_keeps_imu_attitude() {
   TEST_ASSERT_TRUE(turn_gravity_error_deg((vec3_t){{0, 0, 1.0f}}, (vec3_t){{0, 0, 0.3f}}, (vec3_t){{0, 0, 1.0f}}) < 1.0f);
   // Uncompensated, the coordinated turn levels the estimate.
   TEST_ASSERT_TRUE(coordinated_turn_gravity_error_deg() > 10.0f);
+}
+
+static void test_steepest_navigation_turn_keeps_imu_attitude() {
+  // 1.4 g of load, 1 g once the turn's own acceleration is taken out.
+  TEST_ASSERT_TRUE(coordinated_turn_gravity_error_deg(20.0f, 0.0f, 45.0f * DEGTORAD) < 3.0f);
 }
 
 static void test_slow_turn_keeps_imu_attitude_at_angle_of_attack() {
@@ -2373,6 +2377,7 @@ void run_wing_navigation_tests() {
   RUN_TEST(test_loiter_banks_without_gps_and_recenters_on_recovery);
   RUN_TEST(test_loiter_runs_without_configured_gps);
   RUN_TEST(test_turn_acceleration_keeps_imu_attitude);
+  RUN_TEST(test_steepest_navigation_turn_keeps_imu_attitude);
   RUN_TEST(test_slow_turn_keeps_imu_attitude_at_angle_of_attack);
   RUN_TEST(test_loiter_yields_to_failsafe_and_disarm);
   RUN_TEST(test_loiter_waits_for_autolaunch);
